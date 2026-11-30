@@ -1,6 +1,7 @@
 // CEP:FILE: tests/property/theory_property_test.rs
 // CEP:WHAT: Property tests for the theory engine (design 13, Phase 5): random small EUF, difference-logic, and combined instances decided by TheorySatSolver and checked against independent brute-force oracles (naive union-find with a fixpoint congruence closure, and an independent Bellman-Ford over the constraint graph, both implemented test-side).
 // CEP:WHY: The theory engine's soundness claims (Spec 21 sections 3, 6, 7) are theorem-level statements over unbounded inputs; the property form exercises random instances where every atom assignment is enumerable, so Satisfiable and Unsatisfiable are both decided exactly and a wrong conflict set, a missed congruence, or an unsound combination would flip a verdict.
+// CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: test fails when the solver's verdict disagrees with the oracle.
 // CEP:ASSUMES: fixed seeds only; the oracles are independently implemented from the hot-path code (no shared closure or Bellman-Ford code).

@@ -1039,6 +1039,81 @@ pub const kTheoryDlMaxWeight: i64 = 1 << 40;
 /// CEP:SECURITY: memory bound on the closure scratch.
 pub const kMaxTheoryArity: u32 = 16;
 
+// Phase 6 (revised build order): the cold/math engine bounds (design 28.6,
+// ticket CEP-1060). The remaining design 28.6 bounds (kMaxGroebnerPairs,
+// kMaxCadVariables, kMaxCooperCoefficients, kMaxBnbNodes) belong to their
+// not-yet-delivered engines and stay ticketed (CEP-1071).
+
+/// CEP:WHAT: Maximum |numerator| and |denominator| of one exact rational (design 28.6 items 5, 6, 17, 18).
+/// CEP:WHY: The math engines compute over exact rationals held as coprime i64 pairs; bounding each component so the squared product plus the bounded atom-count multiplier stays inside i128 makes every intermediate a checked i128 computation whose escape past the bound is a loud MathError::RationalOverflow instead of wraparound unsoundness (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: rational construction and every arithmetic operation return MathError::RationalOverflow past the bound.
+/// CEP:ASSUMES: kMaxRationalComponent^2 * kMaxLinearAtoms < i128::MAX keeps Farkas combination accumulation in range; enforced by static assertion below.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: unit/cold/math_test.rs::rational_overflow_loud, security/phase6_bounds_test.rs::rational_component_bound_loud.
+/// CEP:SECURITY: arithmetic-overflow bound (Severity 0 unsoundness prevention) for untrusted arithmetic input.
+pub const kMaxRationalComponent: i64 = 1 << 40;
+
+/// CEP:WHAT: Maximum number of variables of one polynomial or linear system (design 28.6 items 5, 17, 18).
+/// CEP:WHY: Dense per-variable degree rows and elimination variable scans are linear in the variable count; the named bound sizes both without per-shape growth (CEP&CC 22.10). The value exceeds kMaxFmRounds so a system can name a variable count the round budget cannot serve - the honest MathError::FmRoundBudget path stays reachable and exercisable, not dead configuration.
+/// CEP:STATUS: complete
+/// CEP:FAILURE: construction returns MathError::PolyVarCapacity past the bound.
+/// CEP:ASSUMES: 96 variables cover the bounded non-linear core of Phase 6; injectable for tests; kMaxFmRounds < kMaxPolynomialVars keeps the round budget reachable, enforced by static assertion.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::{polynomial_var_bound_loud, fm_round_budget_loud}.
+/// CEP:SECURITY: memory-exhaustion bound on dense degree rows.
+pub const kMaxPolynomialVars: u32 = 96;
+
+/// CEP:WHAT: Maximum total degree of one monomial (design 28.6 items 17, 18).
+/// CEP:WHY: The polynomial normalizer multiplies monomials by summing dense degree rows; bounding the total degree bounds the row arithmetic and the monomial-order comparisons (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: monomial construction and polynomial multiplication return MathError::PolyDegreeExceeded past the bound.
+/// CEP:ASSUMES: kMaxPolynomialVars * kMaxPolynomialDegree stays small enough for dense rows; enforced by static assertion below.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::polynomial_degree_bound_loud.
+/// CEP:SECURITY: denial-of-service bound on term blowup for untrusted input.
+pub const kMaxPolynomialDegree: u32 = 32;
+
+/// CEP:WHAT: Maximum number of nonzero terms of one polynomial (design 28.6 items 17, 18).
+/// CEP:WHY: The normalizer distributes products term by term; the named bound turns exponential blowup into a loud MathError::PolyTermCapacity at the bound (the ring tactic's honest failure), never an unbounded loop.
+/// CEP:STATUS: complete
+/// CEP:FAILURE: accumulation and multiplication return MathError::PolyTermCapacity past the bound.
+/// CEP:ASSUMES: 1024 terms cover the ring-normalization workloads of Phase 6; injectable for tests.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::polynomial_term_bound_loud.
+/// CEP:SECURITY: denial-of-service bound on untrusted polynomial products.
+pub const kMaxPolynomialTerms: u32 = 1024;
+
+/// CEP:WHAT: Maximum number of input inequality atoms of one linear system (design 28.6 items 5, 6).
+/// CEP:WHY: Fourier-Motzkin partitions the atoms per round and the Farkas certificate carries one multiplier per input atom; the named bound sizes both the round scans and the certificate vectors (CEP&CC 22.10).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: system construction returns MathError::LinearAtomCapacity past the bound.
+/// CEP:ASSUMES: 4096 atoms cover the linear-arithmetic workloads of Phase 6; injectable for tests.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::linear_atom_bound_loud.
+/// CEP:SECURITY: denial-of-service bound on the elimination scans.
+pub const kMaxLinearAtoms: u32 = 4096;
+
+/// CEP:WHAT: Maximum number of derived rows in one Fourier-Motzkin round (design 28.6 item 5).
+/// CEP:WHY: One elimination round derives at most |positives| x |negatives| combined rows; the named cap turns the pair explosion into a loud MathError::LinearAtomCapacity at the bound instead of an unbounded derived set.
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the round returns MathError::LinearAtomCapacity past the bound.
+/// CEP:ASSUMES: 8192 derived rows per round cover Phase 6 workloads; injectable for tests.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::fm_derived_row_bound_loud.
+/// CEP:SECURITY: denial-of-service bound on the per-round derived set.
+pub const kMaxFmDerivedRows: u32 = 8192;
+
+/// CEP:WHAT: Maximum number of elimination rounds of one Fourier-Motzkin run (design 28.6 item 5).
+/// CEP:WHY: One round eliminates one variable; a system with more variables than rounds stops with the honest MathError::FmRoundBudget instead of pretending completeness past the budget.
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the run returns MathError::FmRoundBudget past the bound.
+/// CEP:ASSUMES: 64 rounds cover Phase 6 workloads; injectable for tests.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::fm_round_budget_loud.
+/// CEP:SECURITY: denial-of-service bound on the elimination loop.
+pub const kMaxFmRounds: u32 = 64;
+
 /// CEP:WHAT: Maximum clauses one RUP/RAT check step of the internal DRAT checker may scan (design 11.1 S43).
 /// CEP:WHY: A RAT check scans every clause containing the negated pivot; the named bound turns adversarial proof files into a loud CheckBudgetExceeded instead of unbounded scanning.
 /// CEP:STATUS: complete
@@ -1632,4 +1707,27 @@ const _: () = {
             * kConjectureRefuteInferences
             <= kMaxInferences
     );
+    // Phase 6 (revised build order) invariants: the cold/math engines.
+    assert!(kMaxRationalComponent >= 1);
+    // The squared rational product times the bounded atom-count multiplier
+    // (the Farkas combination accumulation) stays inside i128.
+    assert!(
+        (kMaxRationalComponent as i128)
+            * (kMaxRationalComponent as i128)
+            * (kMaxLinearAtoms as i128)
+            < i128::MAX
+    );
+    assert!(kMaxPolynomialVars >= 1);
+    assert!(kMaxPolynomialVars <= 256);
+    assert!(kMaxPolynomialDegree >= 1);
+    assert!((kMaxPolynomialVars as u64) * (kMaxPolynomialDegree as u64) <= 4096);
+    assert!(kMaxPolynomialTerms >= 2);
+    assert!(kMaxLinearAtoms >= 1);
+    assert!(kMaxLinearAtoms <= 65_536);
+    assert!(kMaxFmDerivedRows >= kMaxLinearAtoms);
+    assert!(kMaxFmRounds >= 1);
+    assert!(kMaxFmRounds <= kMaxLinearAtoms);
+    // A system can name a variable count the round budget cannot serve (the
+    // honest FmRoundBudget path stays reachable on the production constants).
+    assert!(kMaxFmRounds < kMaxPolynomialVars);
 };

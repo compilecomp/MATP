@@ -1,0 +1,12 @@
+{
+  "bench": "CEP-BENCH-0015",
+  "name": "math_poly_normalize",
+  "iterations": 500,
+  "cycles_median": 1831.352,
+  "cycles_min": 1783.092,
+  "rustc": "1.99.0",
+  "profile": "release",
+  "target": "x86-64",
+  "cycle_counter": "serialized-rdtsc",
+  "date_unix": 1796001010
+}

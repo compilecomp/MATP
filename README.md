@@ -1,6 +1,6 @@
 # MAPT
 
-MAPT is a first-order automated theorem prover with an integrated CDCL SAT solver, AVATAR-style clause splitting, theory reasoning, portfolio concurrency, and certified proof production (see `DESIGN.md`). This repository currently contains **Phases 1-4, the revised-build-order Phase 4, and the revised-build-order Phase 5 theory rows (DPLL(T) integration, congruence closure, Nelson-Oppen combination; `hot/theory/`, Spec 21 - the higher-order row remains ticketed under CEP-1033/CEP-1062): Foundations, Core Engines, Search Loops, Integration, Automated Induction / Conjecture Generation / Proof Recording, and Theory Reasoning**, together with the input-parsing layer (DIMACS CNF and TPTP CNF/FOF, `cold/parsing/`, Spec 20), built to the letter of the **CEP&CC 0.4** coding standard (`standard.md`). Documentation follows the Documentation Style Guide (`doc standard.md`): every component document in `doc/` carries its section 3 structure (Abstract, Formal Definitions, Algorithm, Invariants, Integration Points, Known Limitations), and its section 5 CI gates run in the `docs` job.
+MAPT is a first-order automated theorem prover with an integrated CDCL SAT solver, AVATAR-style clause splitting, theory reasoning, portfolio concurrency, and certified proof production (see `DESIGN.md`). This repository currently contains **Phases 1-4, the revised-build-order Phase 4, the revised-build-order Phase 5 theory rows (DPLL(T) integration, congruence closure, Nelson-Oppen combination; `hot/theory/`, Spec 21 - the higher-order row remains ticketed under CEP-1033/CEP-1062), and the revised-build-order Phase 6 math-engine core (exact rationals, Fourier-Motzkin elimination, Farkas certificates, the ring/abelian normalizers; `cold/math/`, Spec 22 - the remaining design 28.6 engines remain ticketed under CEP-1071): Foundations, Core Engines, Search Loops, Integration, Automated Induction / Conjecture Generation / Proof Recording, Theory Reasoning, and the Mathematical Engines core**, together with the input-parsing layer (DIMACS CNF and TPTP CNF/FOF, `cold/parsing/`, Spec 20), built to the letter of the **CEP&CC 0.4** coding standard (`standard.md`). Documentation follows the Documentation Style Guide (`doc standard.md`): every component document in `doc/` carries its section 3 structure (Abstract, Formal Definitions, Algorithm, Invariants, Integration Points, Known Limitations), and its section 5 CI gates run in the `docs` job.
 
 ## Revised-build-order Phase 4 contents (automated induction, conjecture generation, proof recording)
 
@@ -14,6 +14,30 @@ MAPT is a first-order automated theorem prover with an integrated CDCL SAT solve
 | Proof-recording extension (schemes as named theory axioms; checker replay arms for superposition, equality resolution, equality factoring; the mechanical reductio check) | complete | `cold/proof_output/tstp.rs` |
 | Engine corrections delivered with the phase (term-bound error misclassification, parked-demodulant flag loss, missing checker arms) | complete | Spec 17 section 5 |
 | Formal specs 15-17 (induction, conjecture generation, proof recording) | complete | `doc/formal/` |
+
+## Revised-build-order Phase 5 contents (theory reasoning)
+
+| Component | Status | Location |
+|---|---|---|
+| Hash-consed ground term graph, congruence closure (EUF, signature-fixpoint form; use-list follow-up CEP-1070) | complete | `hot/theory/` |
+| Difference logic over Q (fixed-point weights, Bellman-Ford consistency, exact one-unit-epsilon negation) | complete | `hot/theory/difference.rs` |
+| Nelson-Oppen combination (bidirectional equality propagation, two-orientation entailment probe) | complete | `hot/theory/nelson_oppen.rs` |
+| DPLL(T) outer loop over the CDCL solver (theory lemmas through the axiom path, `return_to_root_level`, value-aware root-level attach) | complete | `hot/theory/dpll_t.rs` |
+| Formal spec 21 (theory reasoning) | complete | `doc/formal/21_theory_reasoning.md` |
+
+## Revised-build-order Phase 6 contents (math engines core)
+
+| Component | Status | Location |
+|---|---|---|
+| Exact rational arithmetic over bounded coprime pairs with checked i128 intermediates (loud overflow) | complete | `cold/math/rational.rs` |
+| Deterministic polynomial normalizer in canonical graded-lex form with the certificate replay (the `ring` tactic's engine) | complete | `cold/math/polynomial.rs` |
+| Abelian-group normalizer (the linear restriction with the loud fragment rejection; the `abel` tactic's engine) | complete | `cold/math/polynomial.rs` |
+| Fourier-Motzkin elimination (pair combinations, scaled-constant dominance pruning per round, the zero-direction soundness case) | complete | `cold/math/fourier_motzkin.rs` |
+| Farkas certificates and the replay checker (self-verified refutations; the strictness rule at S = 0) | complete | `cold/math/farkas.rs` |
+| Named bounds with static asserts (`kMaxRationalComponent`, `kMaxPolynomialVars`, `kMaxPolynomialDegree`, `kMaxPolynomialTerms`, `kMaxLinearAtoms`, `kMaxFmDerivedRows`, `kMaxFmRounds`) | complete | `config/limits.rs` |
+| Evidence: 17 unit pins, 4 property families x 48 seeds against independent oracles, 9 security-bound pins, bench CEP-BENCH-0015 | complete | `tests/unit/cold/math_test.rs`, `tests/property/math_property_test.rs`, `tests/security/phase6_bounds_test.rs`, `benches/cold/math_bench.rs` |
+| Formal spec 22 (math engines core) | complete | `doc/formal/22_math_engines.md` |
+| Remaining design 28.6 engines (Groebner, CAD, Wu, Cooper, Omega, simplex, branch-and-bound, bit-blasting, arrays, datatypes) | ticketed | CEP-1071 |
 
 ## Phase 4 contents (design section 26 — integration)
 

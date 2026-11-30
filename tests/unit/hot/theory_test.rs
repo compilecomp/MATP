@@ -1,6 +1,7 @@
 // CEP:FILE: tests/unit/hot/theory_test.rs
 // CEP:WHAT: Unit pins for the theory engine (design 13, Phase 5): term-graph hash-consing and bounds, congruence closure and its argument propagation, difference-logic consistency and conflict, the Nelson-Oppen combination and its cross-theory conflict, the DPLL(T) ends (Satisfiable, Unsatisfiable via lemmas, Unknown at the budget), and the capacity vocabularies.
 // CEP:WHY: Every cited CEP:EVIDENCE pointer in hot/theory/ must resolve to a failing-without-the-fix test (CEP&CC 39.1); these pins are that resolution.
+// CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: test fails when the pinned behavior is missing.
 // CEP:ASSUMES: fixed seeds only; no untrusted input.

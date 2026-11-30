@@ -1,0 +1,12 @@
+{
+  "bench": "CEP-BENCH-0015",
+  "name": "math_farkas_check",
+  "iterations": 500,
+  "cycles_median": 584.208,
+  "cycles_min": 513.028,
+  "rustc": "1.99.0",
+  "profile": "release",
+  "target": "x86-64",
+  "cycle_counter": "serialized-rdtsc",
+  "date_unix": 1796001010
+}

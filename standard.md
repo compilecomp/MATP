@@ -12203,7 +12203,7 @@ Parameters: `doc_path`, `heading_pattern`, `version_pattern`.
 
 ---
 
-### Rule CEP-LINT-ATOMIC-FILE
+### Reserved rule CEP-LINT-ATOMIC-FILE
 
 **Severity 1. Sections: 62.1, 62.4, 62.5. Check: `file_topology_policy`.**
 
@@ -12213,7 +12213,8 @@ Parameters: `line_limits`, `default_limit`, `junk_names`.
 
 Limits: the class limit uses the file header's `CEP:CLASS`; a missing class falls back to `default_limit`. Generated-code exemption (62.5.1) is not detected mechanically and relies on directory policy.
 
-### Rule CEP-LINT-DOC-ID
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.### Reserved rule CEP-LINT-DOC-ID
 
 **Severity 1. Sections: 68.2, 68.6.1. Check: `function_policy` (id mode).**
 
@@ -12223,7 +12224,8 @@ Parameters: `max_id_statements`, `id_pattern`.
 
 Limits: same extractor limits as `CEP-LINT-FUNC-BLOCK`. Registry existence is checked by `CEP-LINT-DOC-FILE`.
 
-### Rule CEP-LINT-DOC-FILE
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.### Reserved rule CEP-LINT-DOC-FILE
 
 **Severity 1. Sections: 68.3, 68.6.1. Check: `rosetta_policy`.**
 
@@ -12233,7 +12235,8 @@ Parameters: `registry_path`, `docs_prefix`.
 
 Limits: cross-file check performed after the per-file scan; a missing registry is a bootstrap failure when the rule is configured.
 
-### Rule CEP-LINT-DOC-TIERS
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.### Reserved rule CEP-LINT-DOC-TIERS
 
 **Severity 1. Sections: 68.3.1, 68.3.2, 68.6.1. Check: `rosetta_policy`.**
 
@@ -12241,7 +12244,8 @@ Every function documentation file must contain the two mandated tier headings: `
 
 Parameters: none.
 
-### Rule CEP-LINT-DOC-INQUISITION
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.### Reserved rule CEP-LINT-DOC-INQUISITION
 
 **Severity 1. Sections: 68.4, 68.6.1. Check: `rosetta_policy`.**
 
@@ -12249,7 +12253,8 @@ Every function documentation file must contain the `## Silent Failure Checklist`
 
 Parameters: none.
 
-### Rule CEP-LINT-SECRET-SCAN
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.### Reserved rule CEP-LINT-SECRET-SCAN
 
 **Severity 0. Sections: 10.14, 22.13, 34.3. Check: `secret_probe_policy`.**
 
@@ -12259,7 +12264,8 @@ Parameters: `patterns`, `exempt_paths`, `suppression_pattern`.
 
 Limits: lexical probing only; a determined obfuscated secret requires review and the 34.3 security stage.
 
-### Rule CEP-LINT-UNSAFE-DOC
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.### Reserved rule CEP-LINT-UNSAFE-DOC
 
 **Severity 1. Sections: 22.7, 25.7. Check: `unsafe_doc_policy`.**
 
@@ -12269,7 +12275,8 @@ Parameters: `exempt_paths`.
 
 Limits: word-bounded match on code lines after comment removal; string-literal occurrences of the word are not code usage unless the dialect treats them as such.
 
----
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.---
 
 ## 50.4 Bootstrap error codes
 
@@ -14762,7 +14769,7 @@ The receipt is signed by the CI runner's private key. The repository contains th
 ## 65.5 Mechanical Enforcement: `cep_lint`
 The linter (`cep_lint`) is the enforcer. It does not trust the developer's word. It demands the Hunt Receipt.
 
-### Rule CEP-LINT-HUNT-RECEIPT
+### Reserved rule CEP-LINT-HUNT-RECEIPT
 **Severity 0. Check: `commit_hunt_manifest`.**
 When invoked with `--verify-hunt`, the linter performs the following mechanical steps:
 1. Parses the `git diff` to identify all modified functions in CEP-0/HPC-0/RCS-0 files.
@@ -14774,7 +14781,8 @@ When invoked with `--verify-hunt`, the linter performs the following mechanical 
 
 If *any* of these checks fail, `cep_lint` exits with code 1 and emits the Yell Protocol.
 
-## 65.6 The "Yell at You" Protocol
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.## 65.6 The "Yell at You" Protocol
 When `cep_lint` detects a missing, insufficient, or tampered hunt receipt, it does not silently fail. It yells. The CI output must be unambiguous and aggressive.
 
 **Example CI Output:**
@@ -15220,7 +15228,7 @@ If HUNTER's Bounded Symbolic Execution engine hits a complex loop and times out 
 ## 67.5 HUNTER Integration with `cep_lint`
 HUNTER is invoked automatically by `cep_lint` during the CI gate. 
 
-### Rule CEP-LINT-HUNTER-RECEIPT
+### Reserved rule CEP-LINT-HUNTER-RECEIPT
 **Severity 0. Check: `hunter_manifest`.**
 When invoked, `cep_lint` performs the following mechanical steps:
 1. Parses the `git diff` to identify all modified functions in CEP-0/HPC-0/RCS-0 files.
@@ -15231,7 +15239,8 @@ When invoked, `cep_lint` performs the following mechanical steps:
 
 If any check fails, `cep_lint` exits with code 1 and blocks the merge.
 
----
+
+**Reservation.** This rule is documented design for the expanded program, not yet a mechanically configured check: the operative 50.3 registry is the configured rule set in `.cep/cep_lint.json`, and the document-synchronization gate compares that registry against the `### Rule` headings only. The implementation is owned by ticket CEP-1072; until it lands, this heading is registered as reserved and the rule cannot fire.---
 
 **Extermination Example:**
 **Violation:** A developer adds a bounds check in a cold path but forgets to update the `CEP:ASSUMES` in the hot path, leaving a 1-byte gap where an overflow could occur.

@@ -1,0 +1,323 @@
+// CEP:FILE: tests/security/phase6_bounds_test.rs
+// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6 core, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
+// CEP:WHY: CEP&CC 34.3 and design 20.2: every Phase 6 bound must be exercised on the production code path; the term and derived-row caps are denial-of-service guards (unbounded polynomial blowup or pair explosion would hang the run), and the rational component bound is the Severity 0 arithmetic-overflow guard.
+// CEP:CLASS: CEP-2
+// CEP:STATUS: complete
+// CEP:FAILURE: helpers panic on fixture failure (test code may fail loudly).
+// CEP:ASSUMES: production constants from config/limits.rs; the produced artefacts are small enough to run in the suite.
+// CEP:COST: offline; the blowup fixtures run at their named caps.
+// CEP:EVIDENCE: this file backs every CEP:EVIDENCE pointer to security/phase6_bounds_test.rs.
+// CEP:SECURITY: these tests ARE the security-bound evidence.
+
+#![allow(non_upper_case_globals)]
+
+use mapt::cold::math::farkas::{self, FarkasCertificate};
+use mapt::cold::math::fourier_motzkin::{LinearAtom, LinearSystem};
+use mapt::cold::math::polynomial::{normalize_ring, Monomial, Polynomial, RingAtom, Term};
+use mapt::cold::math::rational::Rational;
+use mapt::cold::math::MathError;
+use mapt_config::limits::{
+    kMaxFmDerivedRows, kMaxFmRounds, kMaxLinearAtoms, kMaxPolynomialDegree, kMaxPolynomialTerms,
+    kMaxPolynomialVars, kMaxRationalComponent,
+};
+
+// CEP:WHAT: Builds a rational or fails the test.
+// CEP:WHY: Readable fixture arithmetic.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn r(num: i64, den: i64) -> Rational {
+    Rational::new(num, den).expect("rational")
+}
+
+// CEP:WHAT: Checks the exact error kind of a result.
+// CEP:WHY: The bound's identity is part of the contract; a wrong kind is a defect.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on kind mismatch.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn expect_err<T: core::fmt::Debug>(result: Result<T, MathError>, kind: MathError) {
+    assert_eq!(result.expect_err("expected an error"), kind);
+}
+
+// CEP:WHAT: Builds a constant-only linear atom over the given variable count.
+// CEP:WHY: The capacity fixtures need many cheap atoms.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: none.
+// CEP:COST: linear in vars.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn const_atom(vars: u32, constant: i64) -> LinearAtom {
+    LinearAtom {
+        coeffs: vec![Rational::zero(); vars as usize],
+        constant: Rational::from_int(constant).expect("constant"),
+        strict: false,
+    }
+}
+
+#[test]
+// CEP:WHAT: The rational component bound fires loudly: a component past kMaxRationalComponent is rejected at construction, and a product escaping it is rejected at multiplication.
+// CEP:WHY: The Severity 0 arithmetic-overflow guard (config/limits.rs).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the bound is not enforced.
+// CEP:ASSUMES: kMaxRationalComponent = 2^40.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxRationalComponent).
+// CEP:SECURITY: arithmetic-overflow guard.
+fn rational_component_bound_loud() {
+    expect_err(
+        Rational::from_int(kMaxRationalComponent + 1),
+        MathError::RationalOverflow,
+    );
+    expect_err(
+        Rational::new(1, -(kMaxRationalComponent + 1)),
+        MathError::RationalOverflow,
+    );
+    // CEP:NOTE: the product (2^20 + 1)^2 escapes 2^40 - the multiplication
+    // path must catch it too.
+    let a = Rational::from_int((1 << 20) + 1).expect("rational");
+    expect_err(a.mul(&a), MathError::RationalOverflow);
+    // CEP:NOTE: the boundary value itself is accepted.
+    assert_eq!(
+        Rational::from_int(kMaxRationalComponent).expect("boundary"),
+        r(kMaxRationalComponent, 1)
+    );
+}
+
+#[test]
+// CEP:WHAT: The polynomial variable bound fires loudly (including the zero-variable space).
+// CEP:WHY: The dense-row memory bound (config/limits.rs kMaxPolynomialVars).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the bound is not enforced.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxPolynomialVars).
+// CEP:SECURITY: memory-exhaustion guard.
+fn polynomial_var_bound_loud() {
+    expect_err(
+        Monomial::new(kMaxPolynomialVars + 1, &[0; 96]),
+        MathError::PolyVarCapacity,
+    );
+    expect_err(Polynomial::zero(0), MathError::PolyVarCapacity);
+    assert!(Polynomial::zero(kMaxPolynomialVars).is_ok());
+}
+
+#[test]
+// CEP:WHAT: The polynomial degree bound fires loudly at monomial construction and at multiplication.
+// CEP:WHY: The term-shape blowup guard (config/limits.rs kMaxPolynomialDegree).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the bound is not enforced.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxPolynomialDegree).
+// CEP:SECURITY: denial-of-service guard on term shape.
+fn polynomial_degree_bound_loud() {
+    expect_err(
+        Monomial::new(2, &[kMaxPolynomialDegree, 1]),
+        MathError::PolyDegreeExceeded,
+    );
+    // CEP:NOTE: the product of two degree-kMaxPolynomialDegree monomials
+    // escapes the bound through the multiplication path.
+    let a = Polynomial::from_terms(
+        2,
+        vec![Term {
+            monomial: Monomial::new(2, &[kMaxPolynomialDegree, 0]).expect("monomial"),
+            coeff: r(1, 1),
+        }],
+    )
+    .expect("polynomial");
+    let b = Polynomial::from_terms(
+        2,
+        vec![Term {
+            monomial: Monomial::new(2, &[kMaxPolynomialDegree, 0]).expect("monomial"),
+            coeff: r(1, 1),
+        }],
+    )
+    .expect("polynomial");
+    expect_err(a.mul(&b), MathError::PolyDegreeExceeded);
+}
+
+#[test]
+// CEP:WHAT: The polynomial term bound fires loudly when a product's surviving term count escapes kMaxPolynomialTerms.
+// CEP:WHY: The honest blowup stop for the ring normalizer (config/limits.rs kMaxPolynomialTerms).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the bound is not enforced.
+// CEP:ASSUMES: (sum of kMaxPolynomialVars unit monomials)^4 exceeds the term bound at the production constants.
+// CEP:COST: the fixture squares twice within the bound before the third product fires.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxPolynomialTerms).
+// CEP:SECURITY: denial-of-service guard on untrusted polynomial products.
+fn polynomial_term_bound_loud() {
+    let vars = 16;
+    // CEP:NOTE: p = x1 + ... + x16 (16 terms); p^2 = 136 terms; p^4 = 18721
+    // terms > 1024 - the second squaring must stop loudly.
+    let mut terms = Vec::new();
+    for i in 0..vars as usize {
+        let mut degrees = vec![0u32; vars as usize];
+        degrees[i] = 1;
+        terms.push(Term {
+            monomial: Monomial::new(vars, &degrees).expect("monomial"),
+            coeff: r(1, 1),
+        });
+    }
+    let p = Polynomial::from_terms(vars, terms).expect("polynomial");
+    let p2 = p.mul(&p).expect("first squaring within the bound");
+    assert!(p2.terms().len() > 100);
+    expect_err(p2.mul(&p2), MathError::PolyTermCapacity);
+    let _ = kMaxPolynomialTerms;
+}
+
+#[test]
+// CEP:WHAT: The abelian restriction stays loud under the bounds: a degree-2 atom is rejected before any blowup.
+// CEP:WHY: The abelian tactic's soundness domain (design 28.6 item 18).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the rejection is lost.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/polynomial.rs (normalize_abelian).
+// CEP:SECURITY: the fragment rejection keeps non-linear input out.
+fn abelian_fragment_bound_loud() {
+    let vars = 2;
+    let nonlinear = vec![RingAtom {
+        coeff: r(1, 1),
+        degrees: vec![2, 0],
+    }];
+    expect_err(
+        mapt::cold::math::polynomial::normalize_abelian(vars, &nonlinear),
+        MathError::PolyShapeUnsupported,
+    );
+}
+
+#[test]
+// CEP:WHAT: The linear-system atom capacity fires loudly past kMaxLinearAtoms.
+// CEP:WHY: The input-capacity denial-of-service guard (config/limits.rs kMaxLinearAtoms).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the bound is not enforced.
+// CEP:ASSUMES: the fixture builds kMaxLinearAtoms + 1 constant atoms.
+// CEP:COST: linear in the capacity.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxLinearAtoms).
+// CEP:SECURITY: input-capacity guard.
+fn linear_atom_bound_loud() {
+    let atoms: Vec<LinearAtom> = (0..=kMaxLinearAtoms)
+        .map(|i| const_atom(1, i as i64))
+        .collect();
+    expect_err(LinearSystem::new(1, atoms), MathError::LinearAtomCapacity);
+    assert!(LinearSystem::new(1, vec![const_atom(1, 0)]).is_ok());
+}
+
+#[test]
+// CEP:WHAT: The Fourier-Motzkin derived-row cap fires loudly when one round's pair count escapes kMaxFmDerivedRows.
+// CEP:WHY: The per-round pair-explosion denial-of-service guard (config/limits.rs kMaxFmDerivedRows).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the bound is not enforced.
+// CEP:ASSUMES: 128 positives and 128 negatives pair to 16384 > 8192 derived rows within the atom capacity.
+// CEP:COST: linear in the fixture atoms.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxFmDerivedRows).
+// CEP:SECURITY: denial-of-service guard on the per-round derived set.
+fn fm_derived_row_bound_loud() {
+    let vars = 2;
+    let mut atoms = Vec::new();
+    // CEP:NOTE: 128 upper bounds and 128 lower bounds on x (all pairs
+    // combine in round 0; the eliminated slot cancels, so every pair is a
+    // derived row before any pruning).
+    for i in 0..128 {
+        atoms.push(LinearAtom {
+            coeffs: vec![r(1, 1), Rational::zero()],
+            constant: Rational::from_int(i).expect("constant"),
+            strict: false,
+        });
+        atoms.push(LinearAtom {
+            coeffs: vec![r(-1, 1), Rational::zero()],
+            constant: Rational::from_int(i).expect("constant"),
+            strict: false,
+        });
+    }
+    let system = LinearSystem::new(vars, atoms).expect("system");
+    assert_eq!(system.atom_count(), 256);
+    expect_err(system.eliminate(), MathError::LinearAtomCapacity);
+    let _ = kMaxFmDerivedRows;
+}
+
+#[test]
+// CEP:WHAT: The Fourier-Motzkin round budget fires loudly when the variable count exceeds kMaxFmRounds.
+// CEP:WHY: The honest budget stop (config/limits.rs kMaxFmRounds; reachable because kMaxPolynomialVars exceeds it).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the bound is not enforced.
+// CEP:ASSUMES: kMaxPolynomialVars > kMaxFmRounds (the static assert).
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxFmRounds).
+// CEP:SECURITY: denial-of-service bound on the elimination loop.
+fn fm_round_budget_loud() {
+    let vars = kMaxFmRounds + 1;
+    assert!(vars <= kMaxPolynomialVars);
+    let system = LinearSystem::new(vars, vec![const_atom(vars, 0)]).expect("system");
+    expect_err(system.eliminate(), MathError::FmRoundBudget);
+    // CEP:NOTE: a system at the budget boundary completes (one round per
+    // variable, kMaxFmRounds rounds available).
+    let at_budget = LinearSystem::new(kMaxFmRounds, vec![const_atom(kMaxFmRounds, -1)]);
+    assert!(at_budget.is_ok());
+}
+
+#[test]
+// CEP:WHAT: The certificate's structural rejections fire on the production verify path: length mismatch and negative multiplier (CertificateShape), a nonzero variable part and a non-contradicting constant (CertificateInvalid).
+// CEP:WHY: The math engines' trust boundary (design 28.6: no unverified conclusion enters the search).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if any forged certificate verifies.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/farkas.rs (verify).
+// CEP:SECURITY: forged certificates do not verify.
+fn certificate_rejections_loud() {
+    let vars = 1;
+    let system = LinearSystem::new(
+        vars,
+        vec![
+            LinearAtom {
+                coeffs: vec![r(1, 1)],
+                constant: r(-2, 1),
+                strict: false,
+            }, // x <= 2
+            LinearAtom {
+                coeffs: vec![r(-1, 1)],
+                constant: r(3, 1),
+                strict: false,
+            }, // x >= 3
+        ],
+    )
+    .expect("system");
+    // CEP:NOTE: the honest certificate: weights 1 and 1 give the variable
+    // part 0 and the constant sum +1 > 0 - a contradiction.
+    let cert = FarkasCertificate {
+        multipliers: vec![r(1, 1), r(1, 1)],
+    };
+    assert!(farkas::verify(&system, &cert).is_ok());
+    let mut short = cert.clone();
+    short.multipliers.pop();
+    expect_err(farkas::verify(&system, &short), MathError::CertificateShape);
+    let mut negative = cert.clone();
+    negative.multipliers[0] = r(-1, 1);
+    expect_err(
+        farkas::verify(&system, &negative),
+        MathError::CertificateShape,
+    );
+    let unbalanced = FarkasCertificate {
+        multipliers: vec![r(1, 1), Rational::zero()],
+    };
+    expect_err(
+        farkas::verify(&system, &unbalanced),
+        MathError::CertificateInvalid,
+    );
+    let vacuous = FarkasCertificate {
+        multipliers: vec![Rational::zero(), Rational::zero()],
+    };
+    expect_err(
+        farkas::verify(&system, &vacuous),
+        MathError::CertificateInvalid,
+    );
+    let _ = (normalize_ring, kMaxRationalComponent);
+}

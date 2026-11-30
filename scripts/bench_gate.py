@@ -87,6 +87,20 @@ CEP_BASELINES = {
     "theory_dl_check": 4904.604,
     "theory_dpll_t_solve": 7746111.5,
     "theory_dpll_t_unsat": 7789092.5,
+    # CEP:NOTE: Phase 6 additions (revised build order) recorded 2026-11-30,
+    # same host class as above: math_rational_mul (one exact rational
+    # multiplication with its gcd normalization), math_poly_normalize (one
+    # ring normalization of a seven-atom duplicate-monomial presentation:
+    # validation, the accumulation map with cancellation, the canonical
+    # sort), math_fm_check (one full Fourier-Motzkin decision over the
+    # minimal refuting two-variable system: one elimination round, the
+    # contradiction row, the certificate extraction, and the
+    # self-verification), math_farkas_check (one certificate verification
+    # over a four-atom system - the trust decision per refutation).
+    "math_rational_mul": 54.14,
+    "math_poly_normalize": 1831.35,
+    "math_fm_check": 2706.63,
+    "math_farkas_check": 584.21,
 }
 
 

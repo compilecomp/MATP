@@ -189,6 +189,23 @@ name = "sat_preprocess_property_test"
 path = "tests/property/sat_preprocess_property_test.rs"
 
 [[test]]
+name = "math_test"
+path = "tests/unit/cold/math_test.rs"
+
+[[test]]
+name = "math_property_test"
+path = "tests/property/math_property_test.rs"
+
+[[test]]
+name = "phase6_bounds_test"
+path = "tests/security/phase6_bounds_test.rs"
+
+[[bench]]
+name = "math_bench"
+path = "benches/cold/math_bench.rs"
+harness = false
+
+[[test]]
 name = "theory_property_test"
 path = "tests/property/theory_property_test.rs"
 
