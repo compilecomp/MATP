@@ -1041,8 +1041,10 @@ pub const kMaxTheoryArity: u32 = 16;
 
 // Phase 6 (revised build order): the cold/math engine bounds (design 28.6,
 // ticket CEP-1060). The remaining design 28.6 bounds (kMaxGroebnerPairs,
-// kMaxCadVariables, kMaxCooperCoefficients, kMaxBnbNodes) belong to their
-// not-yet-delivered engines and stay ticketed (CEP-1071).
+// kMaxCadVariables, kMaxCooperCoefficients) belong to their not-yet-delivered
+// engines and stay ticketed (CEP-1071); kMaxBnbNodes, kMaxBnbTightenRounds,
+// and kMaxSimplexPivots belong to the delivered simplex and branch-and-bound
+// engines (CEP-1071, narrowed).
 
 /// CEP:WHAT: Maximum |numerator| and |denominator| of one exact rational (design 28.6 items 5, 6, 17, 18).
 /// CEP:WHY: The math engines compute over exact rationals held as coprime i64 pairs; bounding each component so the squared product plus the bounded atom-count multiplier stays inside i128 makes every intermediate a checked i128 computation whose escape past the bound is a loud MathError::RationalOverflow instead of wraparound unsoundness (CEP&CC 22.6).
@@ -1113,6 +1115,36 @@ pub const kMaxFmDerivedRows: u32 = 8192;
 /// CEP:EVIDENCE: security/phase6_bounds_test.rs::fm_round_budget_loud.
 /// CEP:SECURITY: denial-of-service bound on the elimination loop.
 pub const kMaxFmRounds: u32 = 64;
+
+/// CEP:WHAT: Maximum pivot count of one simplex run (design 28.6 item 12).
+/// CEP:WHY: Bland's rule guarantees finite termination but the worst-case pivot count is exponential; the named budget turns an adversarial degenerate system into a loud MathError::SimplexPivotBudget instead of unbounded runtime (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the optimize loop returns MathError::SimplexPivotBudget past the bound.
+/// CEP:ASSUMES: 65_536 pivots cover the bounded linear systems of Phase 6; injectable for tests; the budget applies per simplex run (one phase-1/phase-2 chain).
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::simplex_pivot_budget_loud.
+/// CEP:SECURITY: denial-of-service bound on the pivot loop.
+pub const kMaxSimplexPivots: u32 = 65_536;
+
+/// CEP:WHAT: Maximum node count of one branch-and-bound run (design 28.6 item 13).
+/// CEP:WHY: Each branch node splits one variable's integer domain; over unbounded domains the tree can grow without bound, so the named budget turns an adversarial integer system into a loud MathError::BnbNodeBudget instead of unbounded search.
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the node loop returns MathError::BnbNodeBudget past the bound.
+/// CEP:ASSUMES: 4096 nodes cover the bounded integer systems of Phase 6; injectable for tests; every node pop counts, pruned or expanded.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::bnb_node_budget_loud.
+/// CEP:SECURITY: denial-of-service bound on the branch tree.
+pub const kMaxBnbNodes: u32 = 4096;
+
+/// CEP:WHAT: Maximum bound-tightening rounds between two branch-and-bound simplex calls (design 28.6 item 13).
+/// CEP:WHY: Interval propagation over the node's atoms converges monotonically; the named round cap bounds the per-node propagation work, and stopping past the cap is sound (tightening is an accelerator - the branch step stays complete without it, so the cap degrades performance, never the decision).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: none - past the cap the node simply proceeds to its simplex call with the bounds reached so far (a sound skip, documented in Spec 22 section 7).
+/// CEP:ASSUMES: 16 rounds reach the fixpoint of the small integer systems of Phase 6; injectable for tests.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: unit/cold/math_test.rs::bnb_tighten_rounds_exercised.
+/// CEP:SECURITY: denial-of-service bound on the propagation loop.
+pub const kMaxBnbTightenRounds: u32 = 16;
 
 /// CEP:WHAT: Maximum clauses one RUP/RAT check step of the internal DRAT checker may scan (design 11.1 S43).
 /// CEP:WHY: A RAT check scans every clause containing the negated pivot; the named bound turns adversarial proof files into a loud CheckBudgetExceeded instead of unbounded scanning.
@@ -1730,4 +1762,7 @@ const _: () = {
     // A system can name a variable count the round budget cannot serve (the
     // honest FmRoundBudget path stays reachable on the production constants).
     assert!(kMaxFmRounds < kMaxPolynomialVars);
+    assert!(kMaxSimplexPivots >= 1);
+    assert!(kMaxBnbNodes >= 1);
+    assert!(kMaxBnbTightenRounds >= 1);
 };

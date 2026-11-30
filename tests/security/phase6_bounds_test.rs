@@ -1,5 +1,5 @@
 // CEP:FILE: tests/security/phase6_bounds_test.rs
-// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6 core, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
+// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, the simplex pivot budget, the branch-and-bound node budget, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
 // CEP:WHY: CEP&CC 34.3 and design 20.2: every Phase 6 bound must be exercised on the production code path; the term and derived-row caps are denial-of-service guards (unbounded polynomial blowup or pair explosion would hang the run), and the rational component bound is the Severity 0 arithmetic-overflow guard.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
@@ -11,14 +11,16 @@
 
 #![allow(non_upper_case_globals)]
 
+use mapt::cold::math::bnb;
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{LinearAtom, LinearSystem};
 use mapt::cold::math::polynomial::{normalize_ring, Monomial, Polynomial, RingAtom, Term};
 use mapt::cold::math::rational::Rational;
+use mapt::cold::math::simplex;
 use mapt::cold::math::MathError;
 use mapt_config::limits::{
-    kMaxFmDerivedRows, kMaxFmRounds, kMaxLinearAtoms, kMaxPolynomialDegree, kMaxPolynomialTerms,
-    kMaxPolynomialVars, kMaxRationalComponent,
+    kMaxBnbNodes, kMaxFmDerivedRows, kMaxFmRounds, kMaxLinearAtoms, kMaxPolynomialDegree,
+    kMaxPolynomialTerms, kMaxPolynomialVars, kMaxRationalComponent, kMaxSimplexPivots,
 };
 
 // CEP:WHAT: Builds a rational or fails the test.
@@ -320,4 +322,82 @@ fn certificate_rejections_loud() {
         MathError::CertificateInvalid,
     );
     let _ = (normalize_ring, kMaxRationalComponent);
+}
+
+// CEP:WHAT: Builds an atom with an exact rational constant (the simplex and branch-and-bound fixtures).
+// CEP:WHY: Readable fixture arithmetic for the non-integer bounds.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: none.
+// CEP:COST: linear in vars.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn atom_r(vars: u32, coeffs: &[i64], constant: Rational, strict: bool) -> LinearAtom {
+    let _ = vars;
+    let coeffs = coeffs
+        .iter()
+        .map(|c| Rational::from_int(*c).expect("coeff"))
+        .collect();
+    LinearAtom {
+        coeffs,
+        constant,
+        strict,
+    }
+}
+
+#[test]
+// CEP:WHAT: The simplex pivot budget fires loudly at a tiny injected budget on the production decide path (the injectable-for-tests entry delegates with the named constant in production).
+// CEP:WHY: Design 20.2: the pivot budget is the denial-of-service guard for adversarial degenerate systems; the stop must be the named error, never a hang or a pretended decision.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the budget is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxSimplexPivots) and cold/math/simplex.rs (decide_with_pivot_budget).
+// CEP:SECURITY: the budget is enforced on the production path.
+fn simplex_pivot_budget_loud() {
+    let vars = 1;
+    // CEP:NOTE: x >= 1 needs at least one phase-1 pivot (the flipped row's
+    // artificial must leave), so a zero budget stops it mid-run.
+    let system =
+        LinearSystem::new(vars, vec![atom_r(vars, &[-1], r(1, 1), false)]).expect("system");
+    expect_err(
+        simplex::decide_with_pivot_budget(&system, 0),
+        MathError::SimplexPivotBudget,
+    );
+    // CEP:NOTE: the production entry (full budget) decides the same system.
+    assert!(simplex::decide(&system).is_ok());
+    let _ = kMaxSimplexPivots;
+}
+
+#[test]
+// CEP:WHAT: The branch-and-bound node budget fires loudly at a tiny injected budget on the production decide path.
+// CEP:WHY: Design 20.2: the node budget is the denial-of-service guard for unbounded integer domains; the stop must be the named error.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the budget is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxBnbNodes) and cold/math/bnb.rs (decide_with_node_budget).
+// CEP:SECURITY: the budget is enforced on the production path.
+fn bnb_node_budget_loud() {
+    let vars = 2;
+    // CEP:NOTE: x + y = 3/2 over the non-negative integers: the tightening
+    // box cannot refute the root (x, y in [0, 1] with a fractional sum), so
+    // the root branches and the second node pop exceeds a budget of one.
+    let system = LinearSystem::new(
+        vars,
+        vec![
+            atom_r(vars, &[1, 1], r(3, 2), false),
+            atom_r(vars, &[-1, -1], r(-3, 2), false),
+            atom_r(vars, &[1, 0], r(0, 1), false),
+            atom_r(vars, &[0, 1], r(0, 1), false),
+        ],
+    )
+    .expect("system");
+    expect_err(
+        bnb::decide_with_node_budget(&system, 1),
+        MathError::BnbNodeBudget,
+    );
+    // CEP:NOTE: the production entry (full budget) decides the same system.
+    assert!(bnb::decide(&system).is_ok());
+    let _ = kMaxBnbNodes;
 }

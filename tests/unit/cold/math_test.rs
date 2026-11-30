@@ -1,22 +1,24 @@
 // CEP:FILE: tests/unit/cold/math_test.rs
-// CEP:WHAT: Unit tests for the cold/math engines (design 28.6 core, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), and the checker's accept and reject paths - every MathError variant is exercised.
+// CEP:WHAT: Unit tests for the cold/math engines (design 28.6, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), the simplex decision core with witness models and strict-phase refutations, the branch-and-bound integer engine with tightening and budget stops, and the checker's accept and reject paths - every MathError variant is exercised.
 // CEP:WHY: Design 28.6 requires the engines' conclusions to be certificate-backed; the unit pins cover the exact failure vocabulary (Law 6) and the fixed-point identities the property families then generalize over random instances.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: tests fail loudly on any verdict deviation.
 // CEP:ASSUMES: production constants from config/limits.rs.
 // CEP:COST: offline; runtime cost irrelevant.
-// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, and cold/math/farkas.rs.
+// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/farkas.rs, cold/math/simplex.rs, cold/math/bnb.rs, and config/limits.rs (kMaxBnbTightenRounds).
 // CEP:SECURITY: the bound failures are exercised here and in security/phase6_bounds_test.rs.
 
 #![allow(non_upper_case_globals)]
 
+use mapt::cold::math::bnb::{self, BnbOutcome};
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
 use mapt::cold::math::polynomial::{
     normalize_abelian, normalize_ring, verify_normalization, Monomial, Polynomial, RingAtom, Term,
 };
 use mapt::cold::math::rational::Rational;
+use mapt::cold::math::simplex::{self, SimplexOutcome};
 use mapt::cold::math::MathError;
 
 // CEP:WHAT: Builds a rational or fails the test.
@@ -576,4 +578,327 @@ fn farkas_rejects_shape_corruption() {
         farkas::verify(&feasible, &forged),
         MathError::CertificateInvalid,
     );
+}
+
+// CEP:WHAT: The test-side evaluation of one atom at a witness point (the strict-aware semantics coeffs . x + constant <= 0, strict: < 0).
+// CEP:WHY: The Feasible side's checker discipline: the pins replay the atom semantics over the engine's witness without sharing the engines' evaluation code paths.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture arithmetic failure (test code may fail loudly).
+// CEP:ASSUMES: witness.len() == the atom's coefficient count.
+// CEP:COST: linear in vars.
+// CEP:EVIDENCE: used by this file and tests/property/math_property_test.rs.
+// CEP:SECURITY: none.
+fn witness_satisfies(atom: &LinearAtom, witness: &[Rational]) -> bool {
+    let mut sum = atom.constant;
+    for (slot, coeff) in atom.coeffs.iter().enumerate() {
+        if coeff.is_zero() {
+            continue;
+        }
+        let product = coeff.mul(&witness[slot]).expect("product");
+        sum = sum.add(&product).expect("sum");
+    }
+    if atom.strict {
+        sum.is_negative()
+    } else {
+        !sum.is_positive()
+    }
+}
+
+#[test]
+// CEP:WHAT: The simplex decides a feasible box system and returns a witness satisfying every atom (the witness self-check runs on this production path).
+// CEP:WHY: The Feasible side of design 28.6 item 12: the witness-model extraction is the simplex engine's deliverable beyond FM (Spec 22 section 6), and the engine replays the atoms over the witness before returning it.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict or a violated witness.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/simplex.rs (CEP:EVIDENCE simplex_decides_feasible_with_witness) and cold/math/simplex.rs (check_witness).
+// CEP:SECURITY: none.
+fn simplex_decides_feasible_with_witness() {
+    let vars = 3;
+    let system = LinearSystem::new(
+        vars,
+        vec![
+            atom(vars, &[1, 0, 0], -5, false),  // x <= 5
+            atom(vars, &[-1, 0, 0], 0, false),  // x >= 0
+            atom(vars, &[0, 1, 0], -3, false),  // y <= 3
+            atom(vars, &[0, -1, 0], -1, false), // y >= -1
+            atom(vars, &[0, 0, 2], -4, false),  // 2z <= 4
+        ],
+    )
+    .expect("system");
+    match simplex::decide(&system).expect("decide") {
+        SimplexOutcome::Feasible(witness) => {
+            assert_eq!(witness.len(), 3);
+            for a in system.atoms() {
+                assert!(
+                    witness_satisfies(a, &witness),
+                    "the witness violates an atom"
+                );
+            }
+        }
+        other => panic!("expected a feasible witness, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The simplex refutes an infeasible system through the relaxed phase and the certificate re-verifies through the delivered checker arm.
+// CEP:WHY: The Infeasible side of design 28.6 item 12: the certificate is the objective row's slack coefficients at the phase-1 optimum (Theorem 6.1) and shares the farkas::verify trust gate with FM (design 28.6 item 6).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict or a certificate the checker rejects.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/simplex.rs (CEP:EVIDENCE simplex_refutes_with_certificate).
+// CEP:SECURITY: no unverified refutation leaves the engine.
+fn simplex_refutes_with_certificate() {
+    let vars = 1;
+    let system = LinearSystem::new(
+        vars,
+        vec![atom(vars, &[1], -2, false), atom(vars, &[-1], 3, false)],
+    )
+    .expect("system");
+    match simplex::decide(&system).expect("decide") {
+        SimplexOutcome::Infeasible(cert) => {
+            assert_eq!(cert.multipliers.len(), system.atom_count());
+            assert!(cert.multipliers.iter().all(|m| !m.is_negative()));
+            farkas::verify(&system, &cert).expect("the certificate re-verifies");
+        }
+        other => panic!("expected a refutation, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: Strict atoms route through the strict phase: a strictly satisfiable system returns a strictly valid witness, and a system whose strict demand is unsatisfiable refutes with a zero-constant, strict-weighted certificate (the Theorem 5.1 second case).
+// CEP:WHY: The strict phase (Spec 22 section 6's max-min auxiliary LP) is the simplex engine's completeness half over the strict fragment FM also decides; both sides replay through the checker discipline.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, a violated witness, or a rejected certificate.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/simplex.rs (CEP:EVIDENCE simplex_strict_refutation_through_t_phase).
+// CEP:SECURITY: no unverified conclusion leaves the engine.
+fn simplex_strict_refutation_through_t_phase() {
+    let vars = 1;
+    // CEP:NOTE: x <= 0 with the strict demand x < 0 is satisfiable (x = -1);
+    // the strict phase must return a witness below zero.
+    let satisfiable = LinearSystem::new(
+        vars,
+        vec![atom(vars, &[1], 0, false), atom(vars, &[1], 0, true)],
+    )
+    .expect("system");
+    match simplex::decide(&satisfiable).expect("decide") {
+        SimplexOutcome::Feasible(witness) => {
+            assert!(
+                witness_satisfies(&atom(vars, &[1], 0, true), &witness),
+                "the witness does not satisfy the strict atom"
+            );
+        }
+        other => panic!("expected a strict-feasible witness, got {:?}", other),
+    }
+    // CEP:NOTE: x <= 0 and x >= 0 with the strict demand x < 0 force x = 0,
+    // which violates the strict atom: the strict phase's optimum is zero and
+    // the certificate contradicts through the S = 0 strict-weight case.
+    let refutable = LinearSystem::new(
+        vars,
+        vec![
+            atom(vars, &[1], 0, false),
+            atom(vars, &[-1], 0, false),
+            atom(vars, &[1], 0, true),
+        ],
+    )
+    .expect("system");
+    match simplex::decide(&refutable).expect("decide") {
+        SimplexOutcome::Infeasible(cert) => {
+            farkas::verify(&refutable, &cert).expect("the certificate re-verifies");
+            // CEP:NOTE: the strict atom carries positive weight (the
+            // zero-constant contradiction case needs it).
+            assert!(cert.multipliers[2].is_positive());
+        }
+        other => panic!("expected a strict refutation, got {:?}", other),
+    }
+}
+
+// CEP:WHAT: Builds an atom with an exact rational constant.
+// CEP:WHY: The branch-and-bound fixtures need non-integer bounds (fractional relaxations).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure (test code may fail loudly).
+// CEP:ASSUMES: none.
+// CEP:COST: linear in vars.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn atom_r(vars: u32, coeffs: &[i64], constant: Rational, strict: bool) -> LinearAtom {
+    let _ = vars;
+    let coeffs = coeffs
+        .iter()
+        .map(|c| Rational::from_int(*c).expect("coeff"))
+        .collect();
+    LinearAtom {
+        coeffs,
+        constant,
+        strict,
+    }
+}
+
+#[test]
+// CEP:WHAT: The branch-and-bound decides an integer-feasible system whose linear relaxation is fractional, exploring exactly the deterministic branch tree (root, floor child refuted by its relaxation, ceil child integral).
+// CEP:WHY: The Feasible side of design 28.6 item 13: the largest-fraction branching on the fractional witness (x = 1/2) with the integer witness returned from the ceil side.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict or a non-integral witness.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/bnb.rs (CEP:EVIDENCE bnb_decides_integral_system).
+// CEP:SECURITY: none.
+fn bnb_decides_integral_system() {
+    let vars = 2;
+    let system = LinearSystem::new(
+        vars,
+        vec![
+            atom_r(vars, &[-1, 0], r(1, 2), false), // x >= 1/2
+            atom_r(vars, &[1, 0], r(-3, 2), false), // x <= 3/2
+            atom(vars, &[-1, 1], 0, false),         // y <= x
+        ],
+    )
+    .expect("system");
+    match bnb::decide(&system).expect("decide") {
+        BnbOutcome::Feasible(witness) => {
+            assert_eq!(witness.len(), 2);
+            assert!(witness.iter().all(|value| value.denominator() == 1));
+            // CEP:NOTE: the deterministic tree returns the ceil side's
+            // integral point (x = 1, y = 0).
+            assert_eq!(witness[0], r(1, 1));
+            assert_eq!(witness[1], r(0, 1));
+            for a in system.atoms() {
+                assert!(witness_satisfies(a, &witness), "witness violates an atom");
+            }
+        }
+        other => panic!("expected an integral witness, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The branch-and-bound refutes an integer-infeasible system (the relaxation forces x = 1/2; both branch children are relaxation-infeasible) with both leaves counted.
+// CEP:WHY: The Infeasible side of design 28.6 item 13: the exhausted tree is the integer refutation, and every leaf's relaxation refutation was self-verified by the simplex engine (the honest scoping of Spec 22 section 7).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict or leaf count.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/bnb.rs (CEP:EVIDENCE bnb_refutes_integer_infeasible).
+// CEP:SECURITY: none.
+fn bnb_refutes_integer_infeasible() {
+    // CEP:NOTE: x = 1/2 forced over the integers: the tightening box derives
+    // x >= 1 and x <= 0 at the ROOT, so the emptied box refutes it without a
+    // simplex call (the box argument is the leaf; count 1).
+    let vars = 1;
+    let system = LinearSystem::new(
+        vars,
+        vec![atom(vars, &[2], -1, false), atom(vars, &[-2], 1, false)],
+    )
+    .expect("system");
+    match bnb::decide(&system).expect("decide") {
+        BnbOutcome::Infeasible { refuted_leaves } => {
+            assert_eq!(refuted_leaves, 1);
+        }
+        other => panic!("expected an integer refutation, got {:?}", other),
+    }
+    // CEP:NOTE: x + y = 3/2 over the non-negative integers: the box cannot
+    // refute (x, y in [0, 1] with a fractional sum), so the tree branches and
+    // every leaf's relaxation is simplex-refuted (certificate-verified).
+    let vars = 2;
+    let tree = LinearSystem::new(
+        vars,
+        vec![
+            atom_r(vars, &[1, 1], r(3, 2), false),    // x + y <= 3/2
+            atom_r(vars, &[-1, -1], r(-3, 2), false), // x + y >= 3/2
+            atom(vars, &[1, 0], 0, false),            // x >= 0
+            atom(vars, &[0, 1], 0, false),            // y >= 0
+        ],
+    )
+    .expect("system");
+    match bnb::decide(&tree).expect("decide") {
+        BnbOutcome::Infeasible { refuted_leaves } => {
+            // CEP:NOTE: the deterministic tree branches on the fractional
+            // witness values; its two leaves mix the two sound prune kinds
+            // (emptied tightening boxes and simplex-refuted relaxations),
+            // both counted. The count is a fixed-seed-free constant of the
+            // deterministic rules.
+            assert_eq!(refuted_leaves, 2);
+        }
+        other => panic!("expected an integer refutation, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The tightening rounds: a bound chain whose propagation needs more rounds than kMaxBnbTightenRounds still decides soundly past the cap (the sound skip), and a chain short enough to reach the fixpoint prunes the root through the emptied box without a simplex call.
+// CEP:WHY: kMaxBnbTightenRounds is an accelerator budget (Spec 22 section 7): the pin shows both behaviors - the fixpoint prune (refuted_leaves = 1) and the cap-exceeded run that still decides correctly.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict or leaf count.
+// CEP:ASSUMES: none.
+// CEP:COST: linear in the chain length.
+// CEP:EVIDENCE: backs cold/math/bnb.rs (CEP:EVIDENCE bnb_tighten_rounds_exercised) and config/limits.rs (kMaxBnbTightenRounds).
+// CEP:SECURITY: none.
+fn bnb_tighten_rounds_exercised() {
+    // CEP:NOTE: 12 variables with x0 <= 5 and x_{i+1} <= x_i - 1 and x11 >= 0:
+    // the propagation reaches the fixpoint inside the round budget and the
+    // emptied box (x11 <= -6 < 0) refutes the root box-only.
+    let short_vars = 12u32;
+    let mut atoms: Vec<LinearAtom> = vec![{
+        let mut coeffs = vec![Rational::zero(); short_vars as usize];
+        coeffs[0] = r(1, 1);
+        LinearAtom {
+            coeffs,
+            constant: r(-5, 1),
+            strict: false,
+        }
+    }];
+    for i in 0..(short_vars - 1) {
+        let mut coeffs = vec![Rational::zero(); short_vars as usize];
+        coeffs[i as usize] = r(-1, 1);
+        coeffs[i as usize + 1] = r(1, 1);
+        atoms.push(LinearAtom {
+            coeffs,
+            constant: r(1, 1),
+            strict: false,
+        });
+    }
+    let mut high_last = vec![Rational::zero(); short_vars as usize];
+    high_last[(short_vars - 1) as usize] = r(-1, 1);
+    atoms.push(LinearAtom {
+        coeffs: high_last,
+        constant: Rational::zero(),
+        strict: false,
+    });
+    let short = LinearSystem::new(short_vars, atoms).expect("system");
+    match bnb::decide(&short).expect("decide") {
+        BnbOutcome::Infeasible { refuted_leaves } => {
+            assert_eq!(refuted_leaves, 1, "the emptied box prunes the root");
+        }
+        other => panic!("expected the box prune, got {:?}", other),
+    }
+    // CEP:NOTE: a 40-variable chain needs 39 propagation rounds, past the
+    // cap; the run still decides (soundly skipping the remaining rounds).
+    let long_vars = 40u32;
+    let mut atoms: Vec<LinearAtom> = vec![{
+        let mut coeffs = vec![Rational::zero(); long_vars as usize];
+        coeffs[0] = r(1, 1);
+        LinearAtom {
+            coeffs,
+            constant: r(-5, 1),
+            strict: false,
+        }
+    }];
+    for i in 0..(long_vars - 1) {
+        let mut coeffs = vec![Rational::zero(); long_vars as usize];
+        coeffs[i as usize] = r(-1, 1);
+        coeffs[i as usize + 1] = r(1, 1);
+        atoms.push(LinearAtom {
+            coeffs,
+            constant: r(1, 1),
+            strict: false,
+        });
+    }
+    let long = LinearSystem::new(long_vars, atoms).expect("system");
+    match bnb::decide(&long).expect("decide") {
+        BnbOutcome::Feasible(witness) => {
+            assert!(witness.iter().all(|value| value.denominator() == 1));
+        }
+        other => panic!("expected a feasible decision past the cap, got {:?}", other),
+    }
 }

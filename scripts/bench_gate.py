@@ -101,6 +101,15 @@ CEP_BASELINES = {
     "math_poly_normalize": 1831.35,
     "math_fm_check": 2706.63,
     "math_farkas_check": 584.21,
+    # CEP:NOTE: Phase 6b (CEP-1071) additions recorded 2026-11-30:
+    # math_simplex_solve (one full simplex decide() over the strict
+    # fragment's minimal refuting system: the relaxed phase, the strict
+    # phase's auxiliary LP, and the certificate self-verification) and
+    # math_bnb_solve (one full branch-and-bound tree walk over the integer
+    # infeasibility of x + y = 3/2 on the non-negative integers: two branch
+    # nodes, both leaves simplex-refuted).
+    "math_simplex_solve": 6476.57,
+    "math_bnb_solve": 6670.39,
 }
 
 

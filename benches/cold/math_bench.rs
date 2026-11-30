@@ -1,12 +1,12 @@
 // CEP:FILE: benches/cold/math_bench.rs
-// CEP:WHAT: Math-engine benchmarks (bench CEP-BENCH-0015): cycles per rational multiplication (gcd normalization included), cycles per ring normalization of a fixed duplicate-monomial presentation (the distribute-sort-cancel pipeline), cycles per Fourier-Motzkin decision of a fixed infeasible two-variable system (two rounds plus the certificate extraction and self-verification), and cycles per Farkas-certificate verification over a fixed four-atom system.
-// CEP:WHY: Design 28.6 core (Spec 22) and CEP&CC Law 4: the rational multiply is the coefficient domain's unit cost, the normalization is the ring tactic's per-atom cost, the FM decision is the linear-arithmetic refutation surface, and the certificate check is the trust decision every refutation pays (design 28.6: the certificate is replayed like any recorded step); one bench file covers the Phase 6 math engines' four measured surfaces.
+// CEP:WHAT: Math-engine benchmarks (bench CEP-BENCH-0015): cycles per rational multiplication (gcd normalization included), cycles per ring normalization of a fixed duplicate-monomial presentation (the distribute-sort-cancel pipeline), cycles per Fourier-Motzkin decision of a fixed infeasible two-variable system (two rounds plus the certificate extraction and self-verification), cycles per Farkas-certificate verification over a fixed four-atom system, cycles per simplex decision of a fixed strictly-refutable system (the relaxed phase, the strict phase, and the certificate self-verification), and cycles per branch-and-bound decision of a fixed integer-infeasible two-variable system (the branch tree with both leaves simplex-refuted).
+// CEP:WHY: Design 28.6 (Spec 22) and CEP&CC Law 4: the rational multiply is the coefficient domain's unit cost, the normalization is the ring tactic's per-atom cost, the FM decision is the linear-arithmetic refutation surface, the certificate check is the trust decision every refutation pays (design 28.6: the certificate is replayed like any recorded step), the simplex decision is the polynomial-cost decision core with its witness and strict machinery, and the branch-and-bound decision is the integer fragment's tree walk; one bench file covers the Phase 6 math engines' six measured surfaces.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: panics on harness or fixture failure (bench tooling may fail loudly).
 // CEP:ASSUMES: The cycle counter is accurate; measurements run single-threaded.
 // CEP:COST: offline; runtime cost irrelevant.
-// CEP:EVIDENCE: cited by cold/math/rational.rs (CEP:COST), cold/math/polynomial.rs (CEP:COST), cold/math/fourier_motzkin.rs (CEP:COST), and cold/math/farkas.rs (CEP:COST); artifacts math_rational_mul.json, math_poly_normalize.json, math_fm_check.json, math_farkas_check.json; baselines in scripts/bench_gate.py.
+// CEP:EVIDENCE: cited by cold/math/rational.rs (CEP:COST), cold/math/polynomial.rs (CEP:COST), cold/math/fourier_motzkin.rs (CEP:COST), cold/math/farkas.rs (CEP:COST), cold/math/simplex.rs (CEP:COST), and cold/math/bnb.rs (CEP:COST); artifacts math_rational_mul.json, math_poly_normalize.json, math_fm_check.json, math_farkas_check.json, math_simplex_solve.json, math_bnb_solve.json; baselines in scripts/bench_gate.py.
 // CEP:SECURITY: no untrusted input.
 
 #![allow(non_upper_case_globals)]
@@ -15,10 +15,12 @@
 mod harness;
 
 use harness::{measure_cycles, write_artifact, Measurement};
+use mapt::cold::math::bnb;
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
 use mapt::cold::math::polynomial::{normalize_ring, RingAtom};
 use mapt::cold::math::rational::Rational;
+use mapt::cold::math::simplex::{self, SimplexOutcome};
 
 // CEP:WHAT: The measured iteration count per surface.
 // CEP:WHY: Named fixture size (CEP&CC 11.3); 500 iterations keep every measurement in the harness's stable-median regime like the theory bench.
@@ -248,4 +250,128 @@ fn main() {
             median, min
         );
     }
+
+    // Simplex decision: the strictly-refutable system through both phases
+    // and the certificate self-verification.
+    {
+        let system = make_simplex_fixture();
+        let (median, min) = measure_cycles(kIterations, |_| match simplex::decide(system) {
+            Ok(SimplexOutcome::Infeasible(_)) => 1u64,
+            _ => 0,
+        });
+        write_artifact(&Measurement {
+            bench_id: "CEP-BENCH-0015",
+            name: "math_simplex_solve",
+            iterations: kIterations,
+            cycles_median: median,
+            cycles_min: min,
+        });
+        println!(
+            "math_simplex_solve: median {:.2} cycles/op, min {:.2} cycles/op",
+            median, min
+        );
+    }
+
+    // Branch-and-bound decision: the integer-infeasible tree with both
+    // leaves simplex-refuted.
+    {
+        let system = make_bnb_fixture();
+        let (median, min) = measure_cycles(kIterations, |_| match bnb::decide(system) {
+            Ok(bnb::BnbOutcome::Infeasible { .. }) => 1u64,
+            _ => 0,
+        });
+        write_artifact(&Measurement {
+            bench_id: "CEP-BENCH-0015",
+            name: "math_bnb_solve",
+            iterations: kIterations,
+            cycles_median: median,
+            cycles_min: min,
+        });
+        println!(
+            "math_bnb_solve: median {:.2} cycles/op, min {:.2} cycles/op",
+            median, min
+        );
+    }
+}
+
+// CEP:WHAT: Builds the simplex fixture: x <= 0, x >= 0, strict x < 0, y <= 1, y >= 0 (the relaxed phase succeeds, the strict phase's optimum is zero, and the certificate self-verifies).
+// CEP:WHY: The measured op is one complete decide() call over the strict fragment's minimal refuting system - the decision surface the linarith/omega tactics pay per arithmetic conflict.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture construction failure.
+// CEP:ASSUMES: the fixture refutes (validated once outside the measured loop).
+// CEP:COST: constant.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn make_simplex_fixture() -> &'static LinearSystem {
+    let vars = 2;
+    let atom = |c0: i64, c1: i64, constant: i64, strict: bool| LinearAtom {
+        coeffs: vec![
+            Rational::from_int(c0).expect("c0"),
+            Rational::from_int(c1).expect("c1"),
+        ],
+        constant: Rational::from_int(constant).expect("constant"),
+        strict,
+    };
+    let system = Box::leak(Box::new(
+        LinearSystem::new(
+            vars,
+            vec![
+                atom(1, 0, 0, false),  // x <= 0
+                atom(-1, 0, 0, false), // x >= 0
+                atom(1, 0, 0, true),   // x < 0 (strict)
+                atom(0, 1, -1, false), // y <= 1
+                atom(0, -1, 0, false), // y >= 0
+            ],
+        )
+        .expect("system"),
+    ));
+    match simplex::decide(system).expect("fixture decide") {
+        SimplexOutcome::Infeasible(_) => {}
+        other => panic!(
+            "the simplex fixture drifted: expected a refutation, got {:?}",
+            other
+        ),
+    }
+    system
+}
+
+// CEP:WHAT: Builds the branch-and-bound fixture: x + y = 3/2 over the non-negative integers (the relaxation is fractional at every feasible point and the branch tree's leaves are simplex- or box-refuted).
+// CEP:WHY: The measured op is one complete tree walk - the integer fragment's decision surface.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture construction failure.
+// CEP:ASSUMES: the fixture refutes (validated once outside the measured loop).
+// CEP:COST: constant.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn make_bnb_fixture() -> &'static LinearSystem {
+    let vars = 2;
+    let half = Rational::new(3, 2).expect("half");
+    let atom = |c0: i64, c1: i64, constant: Rational| LinearAtom {
+        coeffs: vec![
+            Rational::from_int(c0).expect("c0"),
+            Rational::from_int(c1).expect("c1"),
+        ],
+        constant,
+        strict: false,
+    };
+    let system = Box::leak(Box::new(
+        LinearSystem::new(
+            vars,
+            vec![
+                atom(1, 1, half.neg().expect("neg")), // x + y <= 3/2
+                atom(-1, -1, half),                   // x + y >= 3/2
+                atom(1, 0, Rational::zero()),         // x >= 0
+                atom(0, 1, Rational::zero()),         // y >= 0
+            ],
+        )
+        .expect("system"),
+    ));
+    match bnb::decide(system).expect("fixture decide") {
+        bnb::BnbOutcome::Infeasible { .. } => {}
+        other => panic!(
+            "the bnb fixture drifted: expected a refutation, got {:?}",
+            other
+        ),
+    }
+    system
 }

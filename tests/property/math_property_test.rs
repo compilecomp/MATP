@@ -1,21 +1,23 @@
 // CEP:FILE: tests/property/math_property_test.rs
-// CEP:WHAT: Property tests for the cold/math engines (design 28.6 core, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, and the Farkas certificates of every refutation re-verified test-side.
+// CEP:WHAT: Property tests for the cold/math engines (design 28.6, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, the Farkas certificates of every refutation re-verified test-side, the simplex verdicts cross-checked against the Fourier-Motzkin oracle with witness replays, and the branch-and-bound verdicts cross-checked against an integer enumeration oracle with integral witness replays.
 // CEP:WHY: The unit pins fix the fixed points; the property families generalize the engines' verdicts over random instances against independently implemented oracles (no shared code with the engines: the test-side Frac type, the expansion map, and the Cramer-rule vertex solver are written from the definitions).
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: test fails when an engine verdict disagrees with its oracle.
 // CEP:ASSUMES: fixed seeds only (48 per family); the generated instances stay inside the engines' named bounds so a bound stop is a test defect, not an engine one.
 // CEP:COST: offline; seconds.
-// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, and cold/math/fourier_motzkin.rs.
+// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/simplex.rs, and cold/math/bnb.rs.
 // CEP:SECURITY: the generated instances are bounded by construction.
 
 #![allow(non_upper_case_globals)]
 
 use core::cmp::Ordering;
 
+use mapt::cold::math::bnb::{self, BnbOutcome};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
 use mapt::cold::math::polynomial::{normalize_ring, Polynomial, RingAtom};
 use mapt::cold::math::rational::Rational;
+use mapt::cold::math::simplex::{self, SimplexOutcome};
 
 // CEP:WHAT: Seeds per property family.
 // CEP:WHY: Fixed-seed determinism (CEP&CC 38.10); the count mirrors the theory families.
@@ -684,6 +686,242 @@ fn fm_certificates_verify_independently() {
                 FmOutcome::Infeasible(cert) => {
                     check_certificate_independently(&refuted, &cert_pairs(&cert));
                 }
+            }
+        }
+    }
+}
+
+// CEP:WHAT: The random small-system generator for the simplex and branch-and-bound families: 1-3 variables, 1-6 atoms with coefficients in [-3, 3], constants in [-4, 4], and a strict flag on a quarter of the atoms.
+// CEP:WHY: The instances stay far inside every named bound (a bound stop would be a test defect, not an engine one) while covering the strict and non-strict fragments both engines decide.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture construction failure (test code may fail loudly).
+// CEP:ASSUMES: none.
+// CEP:COST: linear in the atom count.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: the generated instances are bounded by construction.
+fn random_small_system(rng: &mut Lcg) -> LinearSystem {
+    let vars = 1 + rng.below(3) as u32;
+    let count = 1 + rng.below(6) as usize;
+    let mut atoms = Vec::with_capacity(count);
+    for _ in 0..count {
+        let coeffs: Vec<i64> = (0..vars).map(|_| rng.range(-3, 3)).collect();
+        let constant = rng.range(-4, 4);
+        let strict = rng.below(4) == 0;
+        atoms.push(make_atom(&coeffs, constant, strict));
+    }
+    LinearSystem::new(vars, atoms).expect("system")
+}
+
+// CEP:WHAT: The test-side strict-aware atom evaluation at a witness point (exact fractions, no engine code).
+// CEP:WHY: The Feasible side's oracle: the witness replay is written from the atom semantics, independent of the engines' evaluation.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture arithmetic failure (test code may fail loudly).
+// CEP:ASSUMES: witness.len() == the atom's coefficient count.
+// CEP:COST: linear in vars.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn atom_satisfied(atom: &LinearAtom, witness: &[Frac]) -> bool {
+    let to_frac =
+        |value: &Rational| Frac::new(value.numerator() as i128, value.denominator() as i128);
+    let mut sum = to_frac(&atom.constant);
+    for (slot, coeff) in atom.coeffs.iter().enumerate() {
+        sum = sum.add(to_frac(coeff).mul(witness[slot]));
+    }
+    if atom.strict {
+        sum.cmp_frac(Frac::int(0)) == Ordering::Less
+    } else {
+        sum.cmp_frac(Frac::int(0)) != Ordering::Greater
+    }
+}
+
+#[test]
+// CEP:WHAT: The simplex verdicts agree with the Fourier-Motzkin oracle over 48 random systems (the two independent decision procedures over the same exact-Q fragment, strict atoms included).
+// CEP:WHY: FM (Spec 22 section 4) and simplex (section 6) share no algorithmic machinery; agreement across the strict and non-strict fragments is the strongest available cross-check of both.
+// CEP:STATUS: complete
+// CEP:FAILURE: fails on any verdict disagreement.
+// CEP:ASSUMES: the generated instances stay inside every named bound.
+// CEP:COST: linear in the seeds.
+// CEP:EVIDENCE: cold/math/simplex.rs (CEP:EVIDENCE simplex_verdicts_agree_with_fm_oracle).
+// CEP:SECURITY: none.
+fn simplex_verdicts_agree_with_fm_oracle() {
+    for seed in 0..kSeeds {
+        let mut rng = Lcg(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let system = random_small_system(&mut rng);
+        let fm = system.eliminate().expect("fm decides");
+        let simplex = simplex::decide(&system).expect("simplex decides");
+        match (&fm, &simplex) {
+            (FmOutcome::Feasible, SimplexOutcome::Feasible(_)) => {}
+            (FmOutcome::Infeasible(_), SimplexOutcome::Infeasible(_)) => {}
+            _ => panic!("seed {}: fm {:?} vs simplex {:?}", seed, fm, simplex),
+        }
+    }
+}
+
+#[test]
+// CEP:WHAT: Every simplex Feasible witness satisfies its system: the test-side strict-aware replay over 48 random systems.
+// CEP:WHY: The witness-model extraction's semantic check (design 28.6's verified-simplifier discipline on the Feasible side), evaluated from the definitions.
+// CEP:STATUS: complete
+// CEP:FAILURE: fails on any violated atom.
+// CEP:ASSUMES: the witness has one entry per system variable.
+// CEP:COST: linear in the seeds.
+// CEP:EVIDENCE: cold/math/simplex.rs (CEP:EVIDENCE simplex_witnesses_satisfy_their_systems).
+// CEP:SECURITY: none.
+fn simplex_witnesses_satisfy_their_systems() {
+    for seed in 0..kSeeds {
+        let mut rng = Lcg(seed.wrapping_mul(0xA24BAED4963EE407) | 1);
+        let system = random_small_system(&mut rng);
+        if let SimplexOutcome::Feasible(witness) = simplex::decide(&system).expect("decide") {
+            assert_eq!(witness.len(), system.var_count() as usize);
+            let points: Vec<Frac> = witness
+                .iter()
+                .map(|value| Frac::new(value.numerator() as i128, value.denominator() as i128))
+                .collect();
+            for atom in system.atoms() {
+                assert!(
+                    atom_satisfied(atom, &points),
+                    "seed {}: the witness violates an atom",
+                    seed
+                );
+            }
+        }
+    }
+}
+
+// CEP:WHAT: The bounded integer-system generator for the branch-and-bound families: the small-system atoms plus a [-3, 3] box per variable.
+// CEP:WHY: The box keeps the enumeration oracle finite (7^vars <= 343 points) while the random atoms supply the fractional structure that forces branching.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture construction failure.
+// CEP:ASSUMES: none.
+// CEP:COST: linear in the atom count.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: the generated instances are bounded by construction.
+fn random_boxed_integer_system(rng: &mut Lcg) -> LinearSystem {
+    let vars = 1 + rng.below(3) as u32;
+    let count = 1 + rng.below(4) as usize;
+    let mut atoms = Vec::with_capacity(count + 2 * vars as usize);
+    for _ in 0..count {
+        let coeffs: Vec<i64> = (0..vars).map(|_| rng.range(-3, 3)).collect();
+        let constant = rng.range(-4, 4);
+        let strict = rng.below(4) == 0;
+        atoms.push(make_atom(&coeffs, constant, strict));
+    }
+    for slot in 0..vars as usize {
+        let mut low = vec![Rational::zero(); vars as usize];
+        low[slot] = Rational::from_int(-1).expect("coeff");
+        atoms.push(LinearAtom {
+            coeffs: low,
+            constant: Rational::from_int(-3).expect("constant"),
+            strict: false,
+        });
+        let mut high = vec![Rational::zero(); vars as usize];
+        high[slot] = Rational::from_int(1).expect("coeff");
+        atoms.push(LinearAtom {
+            coeffs: high,
+            constant: Rational::from_int(-3).expect("constant"),
+            strict: false,
+        });
+    }
+    LinearSystem::new(vars, atoms).expect("system")
+}
+
+// CEP:WHAT: The enumeration oracle: whether any integer point of the [-3, 3] box satisfies every atom (exact fraction arithmetic).
+// CEP:WHY: The integer fragment's independent decision procedure, written from the definitions (no engine code shared).
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture arithmetic failure.
+// CEP:ASSUMES: every variable's box is [-3, 3].
+// CEP:COST: 7^vars x atoms per call.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn integer_feasible_by_enumeration(system: &LinearSystem) -> bool {
+    let vars = system.var_count() as usize;
+    let mut point = vec![-3i64; vars];
+    loop {
+        let fractions: Vec<Frac> = point.iter().map(|&v| Frac::int(v)).collect();
+        if system
+            .atoms()
+            .iter()
+            .all(|atom| atom_satisfied(atom, &fractions))
+        {
+            return true;
+        }
+        // CEP:NOTE: mixed-radix increment over the box.
+        let mut slot = vars;
+        while slot > 0 {
+            slot -= 1;
+            point[slot] += 1;
+            if point[slot] <= 3 {
+                break;
+            }
+            point[slot] = -3;
+        }
+        if slot == 0 && point[0] == -3 {
+            return false;
+        }
+        if point.iter().all(|&v| v == -3) && slot == 0 {
+            return false;
+        }
+    }
+}
+
+#[test]
+// CEP:WHAT: The branch-and-bound verdicts agree with the integer enumeration oracle over 48 random bounded systems.
+// CEP:WHY: The integer fragment's cross-oracle (design 28.6 item 13): the tree's sound exhaustion and the witness checks against the brute-force truth.
+// CEP:STATUS: complete
+// CEP:FAILURE: fails on any verdict disagreement.
+// CEP:ASSUMES: the generated instances stay inside every named bound.
+// CEP:COST: linear in the seeds times the enumeration.
+// CEP:EVIDENCE: cold/math/bnb.rs (CEP:EVIDENCE bnb_verdicts_agree_with_enumeration_oracle).
+// CEP:SECURITY: none.
+fn bnb_verdicts_agree_with_enumeration_oracle() {
+    for seed in 0..kSeeds {
+        let mut rng = Lcg(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);
+        let system = random_boxed_integer_system(&mut rng);
+        let oracle = integer_feasible_by_enumeration(&system);
+        match bnb::decide(&system).expect("decide") {
+            BnbOutcome::Feasible(_) => assert!(
+                oracle,
+                "seed {}: the engine found a witness the oracle denies",
+                seed
+            ),
+            BnbOutcome::Infeasible { .. } => assert!(
+                !oracle,
+                "seed {}: the engine refuted a system the oracle satisfies",
+                seed
+            ),
+        }
+    }
+}
+
+#[test]
+// CEP:WHAT: Every branch-and-bound Feasible witness is integral and satisfies its system (48 random bounded systems).
+// CEP:WHY: The integer witness's two-part semantic check: unit denominators (the LIA fragment) and the strict-aware atom replay from the definitions.
+// CEP:STATUS: complete
+// CEP:FAILURE: fails on a non-integral or violating witness.
+// CEP:ASSUMES: the witness has one entry per system variable.
+// CEP:COST: linear in the seeds.
+// CEP:EVIDENCE: cold/math/bnb.rs (CEP:EVIDENCE bnb_witnesses_are_integral_and_satisfy_their_systems).
+// CEP:SECURITY: none.
+fn bnb_witnesses_are_integral_and_satisfy_their_systems() {
+    for seed in 0..kSeeds {
+        let mut rng = Lcg(seed.wrapping_mul(0xBD376382A4BD3C4B) | 1);
+        let system = random_boxed_integer_system(&mut rng);
+        if let BnbOutcome::Feasible(witness) = bnb::decide(&system).expect("decide") {
+            assert_eq!(witness.len(), system.var_count() as usize);
+            assert!(
+                witness.iter().all(|value| value.denominator() == 1),
+                "seed {}: a non-integral witness",
+                seed
+            );
+            let points: Vec<Frac> = witness
+                .iter()
+                .map(|value| Frac::new(value.numerator() as i128, value.denominator() as i128))
+                .collect();
+            for atom in system.atoms() {
+                assert!(
+                    atom_satisfied(atom, &points),
+                    "seed {}: the witness violates an atom",
+                    seed
+                );
             }
         }
     }
