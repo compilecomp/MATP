@@ -2,11 +2,11 @@
   "bench": "CEP-BENCH-0015",
   "name": "math_bnb_solve",
   "iterations": 500,
-  "cycles_median": 6670.392,
-  "cycles_min": 6616.584,
+  "cycles_median": 6795.036,
+  "cycles_min": 6685.696,
   "rustc": "1.99.0",
   "profile": "release",
   "target": "x86-64",
   "cycle_counter": "serialized-rdtsc",
-  "date_unix": 1796067781
+  "date_unix": 1796090590
 }

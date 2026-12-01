@@ -1040,11 +1040,13 @@ pub const kTheoryDlMaxWeight: i64 = 1 << 40;
 pub const kMaxTheoryArity: u32 = 16;
 
 // Phase 6 (revised build order): the cold/math engine bounds (design 28.6,
-// ticket CEP-1060). The remaining design 28.6 bounds (kMaxGroebnerPairs,
-// kMaxCadVariables, kMaxCooperCoefficients) belong to their not-yet-delivered
-// engines and stay ticketed (CEP-1071); kMaxBnbNodes, kMaxBnbTightenRounds,
-// and kMaxSimplexPivots belong to the delivered simplex and branch-and-bound
-// engines (CEP-1071, narrowed).
+// tickets CEP-1060 and CEP-1073 narrowed). The remaining design 28.6 bounds
+// (kMaxCadVariables, kMaxCooperCoefficients) belong to their not-yet-delivered
+// engines and stay ticketed (CEP-1073, narrowed); kMaxBnbNodes,
+// kMaxBnbTightenRounds, and kMaxSimplexPivots belong to the delivered simplex
+// and branch-and-bound engines (CEP-1071, narrowed); kMaxGroebnerPairs,
+// kMaxGroebnerBasisSize, and kMaxGroebnerReductionSteps belong to the
+// delivered Groebner engine (CEP-1073, narrowed).
 
 /// CEP:WHAT: Maximum |numerator| and |denominator| of one exact rational (design 28.6 items 5, 6, 17, 18).
 /// CEP:WHY: The math engines compute over exact rationals held as coprime i64 pairs; bounding each component so the squared product plus the bounded atom-count multiplier stays inside i128 makes every intermediate a checked i128 computation whose escape past the bound is a loud MathError::RationalOverflow instead of wraparound unsoundness (CEP&CC 22.6).
@@ -1145,6 +1147,36 @@ pub const kMaxBnbNodes: u32 = 4096;
 /// CEP:EVIDENCE: unit/cold/math_test.rs::bnb_tighten_rounds_exercised.
 /// CEP:SECURITY: denial-of-service bound on the propagation loop.
 pub const kMaxBnbTightenRounds: u32 = 16;
+
+/// CEP:WHAT: Maximum number of S-polynomial reductions of one Groebner run (design 28.6, ticket CEP-1073 narrowed).
+/// CEP:WHY: Buchberger's pair loop processes one S-polynomial per iteration and the pair count can explode over adversarial generator systems; the named budget turns the explosion into a loud MathError::GroebnerPairBudget instead of unbounded runtime (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the pair loop returns MathError::GroebnerPairBudget past the bound.
+/// CEP:ASSUMES: 4096 S-polynomial reductions cover the bounded non-linear workloads of Phase 6; injectable for tests; every processed pair counts, added element or not.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::groebner_pair_budget_loud.
+/// CEP:SECURITY: denial-of-service bound on the Buchberger pair loop.
+pub const kMaxGroebnerPairs: u32 = 4096;
+
+/// CEP:WHAT: Maximum number of elements of one computed Groebner basis (design 28.6, ticket CEP-1073 narrowed).
+/// CEP:WHY: Each surviving S-polynomial reduction grows the basis and the containment-cofactor vectors grow with it (basis size times generator count); the named cap turns adversarial basis growth into a loud MathError::GroebnerBasisCapacity instead of unbounded memory (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the driver returns MathError::GroebnerBasisCapacity past the bound (phase A and the pair loop both enforce it).
+/// CEP:ASSUMES: 256 elements cover the bounded non-linear workloads of Phase 6; injectable for tests.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::groebner_basis_capacity_loud.
+/// CEP:SECURITY: memory bound on the basis and its cofactor vectors.
+pub const kMaxGroebnerBasisSize: u32 = 256;
+
+/// CEP:WHAT: Maximum number of reduction steps of one Groebner reduction run (design 28.6, ticket CEP-1073 narrowed).
+/// CEP:WHY: One reduction descends strictly in the monomial order and so terminates, but its length over adversarial inputs is unbounded a priori; the named budget turns an adversarial reduction chain into a loud MathError::GroebnerReductionBudget instead of unbounded runtime (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the reduce loop returns MathError::GroebnerReductionBudget past the bound (applied per reduction run: phase A, the pair loop, the target decision, and the checker's replays).
+/// CEP:ASSUMES: 4096 steps cover the bounded non-linear workloads of Phase 6; injectable for tests through solve_with_budgets.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::groebner_reduction_budget_loud.
+/// CEP:SECURITY: denial-of-service bound on the reduction loop.
+pub const kMaxGroebnerReductionSteps: u32 = 4096;
 
 /// CEP:WHAT: Maximum clauses one RUP/RAT check step of the internal DRAT checker may scan (design 11.1 S43).
 /// CEP:WHY: A RAT check scans every clause containing the negated pivot; the named bound turns adversarial proof files into a loud CheckBudgetExceeded instead of unbounded scanning.
@@ -1765,4 +1797,7 @@ const _: () = {
     assert!(kMaxSimplexPivots >= 1);
     assert!(kMaxBnbNodes >= 1);
     assert!(kMaxBnbTightenRounds >= 1);
+    assert!(kMaxGroebnerPairs >= 1);
+    assert!(kMaxGroebnerBasisSize >= 1);
+    assert!(kMaxGroebnerReductionSteps >= 1);
 };

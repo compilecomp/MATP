@@ -110,6 +110,13 @@ CEP_BASELINES = {
     # nodes, both leaves simplex-refuted).
     "math_simplex_solve": 6476.57,
     "math_bnb_solve": 6670.39,
+    # CEP:NOTE: Phase 6c (CEP-1073 narrowed) addition recorded 2026-12-01:
+    # math_groebner_solve (one full Groebner solve over the membership case
+    # 5xy + y - x - 5 against the generators xy - 1 and x^2 - 1: phase A's
+    # two inter-reductions, the six-pair Buchberger loop with the two
+    # additions y - x and 1 - y^2, the target reduction to zero, the
+    # cofactor conversion, and the expansion self-check).
+    "math_groebner_solve": 109395.14,
 }
 
 

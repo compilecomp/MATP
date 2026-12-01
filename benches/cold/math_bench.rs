@@ -1,12 +1,12 @@
 // CEP:FILE: benches/cold/math_bench.rs
-// CEP:WHAT: Math-engine benchmarks (bench CEP-BENCH-0015): cycles per rational multiplication (gcd normalization included), cycles per ring normalization of a fixed duplicate-monomial presentation (the distribute-sort-cancel pipeline), cycles per Fourier-Motzkin decision of a fixed infeasible two-variable system (two rounds plus the certificate extraction and self-verification), cycles per Farkas-certificate verification over a fixed four-atom system, cycles per simplex decision of a fixed strictly-refutable system (the relaxed phase, the strict phase, and the certificate self-verification), and cycles per branch-and-bound decision of a fixed integer-infeasible two-variable system (the branch tree with both leaves simplex-refuted).
-// CEP:WHY: Design 28.6 (Spec 22) and CEP&CC Law 4: the rational multiply is the coefficient domain's unit cost, the normalization is the ring tactic's per-atom cost, the FM decision is the linear-arithmetic refutation surface, the certificate check is the trust decision every refutation pays (design 28.6: the certificate is replayed like any recorded step), the simplex decision is the polynomial-cost decision core with its witness and strict machinery, and the branch-and-bound decision is the integer fragment's tree walk; one bench file covers the Phase 6 math engines' six measured surfaces.
+// CEP:WHAT: Math-engine benchmarks (bench CEP-BENCH-0015): cycles per rational multiplication (gcd normalization included), cycles per ring normalization of a fixed duplicate-monomial presentation (the distribute-sort-cancel pipeline), cycles per Fourier-Motzkin decision of a fixed infeasible two-variable system (two rounds plus the certificate extraction and self-verification), cycles per Farkas-certificate verification over a fixed four-atom system, cycles per simplex decision of a fixed strictly-refutable system (the relaxed phase, the strict phase, and the certificate self-verification), cycles per branch-and-bound decision of a fixed integer-infeasible two-variable system (the branch tree with both leaves simplex-refuted), and cycles per Groebner decision of a fixed membership case over xy - 1 and x^2 - 1 (phase A, the six-pair Buchberger loop with two additions, the target reduction, the cofactor conversion, and the expansion self-check).
+// CEP:WHY: Design 28.6 (Spec 22) and CEP&CC Law 4: the rational multiply is the coefficient domain's unit cost, the normalization is the ring tactic's per-atom cost, the FM decision is the linear-arithmetic refutation surface, the certificate check is the trust decision every refutation pays (design 28.6: the certificate is replayed like any recorded step), the simplex decision is the polynomial-cost decision core with its witness and strict machinery, the branch-and-bound decision is the integer fragment's tree walk, and the Groebner decision is the non-linear membership surface with its full certificate package; one bench file covers the Phase 6 math engines' seven measured surfaces.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: panics on harness or fixture failure (bench tooling may fail loudly).
 // CEP:ASSUMES: The cycle counter is accurate; measurements run single-threaded.
 // CEP:COST: offline; runtime cost irrelevant.
-// CEP:EVIDENCE: cited by cold/math/rational.rs (CEP:COST), cold/math/polynomial.rs (CEP:COST), cold/math/fourier_motzkin.rs (CEP:COST), cold/math/farkas.rs (CEP:COST), cold/math/simplex.rs (CEP:COST), and cold/math/bnb.rs (CEP:COST); artifacts math_rational_mul.json, math_poly_normalize.json, math_fm_check.json, math_farkas_check.json, math_simplex_solve.json, math_bnb_solve.json; baselines in scripts/bench_gate.py.
+// CEP:EVIDENCE: cited by cold/math/rational.rs (CEP:COST), cold/math/polynomial.rs (CEP:COST), cold/math/fourier_motzkin.rs (CEP:COST), cold/math/farkas.rs (CEP:COST), cold/math/simplex.rs (CEP:COST), cold/math/bnb.rs (CEP:COST), and cold/math/groebner.rs (CEP:COST); artifacts math_rational_mul.json, math_poly_normalize.json, math_fm_check.json, math_farkas_check.json, math_simplex_solve.json, math_bnb_solve.json, math_groebner_solve.json; baselines in scripts/bench_gate.py.
 // CEP:SECURITY: no untrusted input.
 
 #![allow(non_upper_case_globals)]
@@ -18,6 +18,7 @@ use harness::{measure_cycles, write_artifact, Measurement};
 use mapt::cold::math::bnb;
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
+use mapt::cold::math::groebner::{self, GroebnerOutcome};
 use mapt::cold::math::polynomial::{normalize_ring, RingAtom};
 use mapt::cold::math::rational::Rational;
 use mapt::cold::math::simplex::{self, SimplexOutcome};
@@ -292,6 +293,29 @@ fn main() {
             median, min
         );
     }
+
+    // Groebner decision: the membership case over xy - 1 and x^2 - 1 through
+    // the completed basis, the cofactor conversion, and the self-check.
+    {
+        let (vars, generators, target) = make_groebner_fixture();
+        let (median, min) = measure_cycles(kIterations, |_| {
+            match groebner::solve(vars, &generators, &target) {
+                Ok(GroebnerOutcome::Member { .. }) => 1u64,
+                _ => 0,
+            }
+        });
+        write_artifact(&Measurement {
+            bench_id: "CEP-BENCH-0015",
+            name: "math_groebner_solve",
+            iterations: kIterations,
+            cycles_median: median,
+            cycles_min: min,
+        });
+        println!(
+            "math_groebner_solve: median {:.2} cycles/op, min {:.2} cycles/op",
+            median, min
+        );
+    }
 }
 
 // CEP:WHAT: Builds the simplex fixture: x <= 0, x >= 0, strict x < 0, y <= 1, y >= 0 (the relaxed phase succeeds, the strict phase's optimum is zero, and the certificate self-verifies).
@@ -333,6 +357,49 @@ fn make_simplex_fixture() -> &'static LinearSystem {
         ),
     }
     system
+}
+
+// CEP:WHAT: Builds the Groebner fixture: the generators xy - 1 and x^2 - 1 with the membership target 5xy + y - x - 5 = (x + 5)(xy - 1) - y(x^2 - 1) (phase A adds both generators, the six-pair loop adds y - x and 1 - y^2, and the target reduces to zero with cofactors (x + 5, -y)).
+// CEP:WHY: The measured op is one complete solve - the non-linear membership surface with its full certificate package.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture construction failure.
+// CEP:ASSUMES: the fixture decides Member (validated once outside the measured loop).
+// CEP:COST: constant.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn make_groebner_fixture() -> (
+    u32,
+    Vec<mapt::cold::math::polynomial::Polynomial>,
+    mapt::cold::math::polynomial::Polynomial,
+) {
+    use mapt::cold::math::polynomial::{Monomial, Polynomial, Term};
+    let vars = 2u32;
+    let term = |c: i64, row: Vec<u32>| Term {
+        monomial: Monomial::new(vars, &row).expect("monomial"),
+        coeff: Rational::from_int(c).expect("coeff"),
+    };
+    let f1 =
+        Polynomial::from_terms(vars, vec![term(1, vec![1, 1]), term(-1, vec![0, 0])]).expect("f1");
+    let f2 =
+        Polynomial::from_terms(vars, vec![term(1, vec![2, 0]), term(-1, vec![0, 0])]).expect("f2");
+    let target = Polynomial::from_terms(
+        vars,
+        vec![
+            term(5, vec![1, 1]),
+            term(1, vec![0, 1]),
+            term(-1, vec![1, 0]),
+            term(-5, vec![0, 0]),
+        ],
+    )
+    .expect("target");
+    match groebner::solve(vars, &[f1.clone(), f2.clone()], &target).expect("fixture solve") {
+        GroebnerOutcome::Member { .. } => {}
+        other => panic!(
+            "the Groebner fixture drifted: expected a membership decision, got {:?}",
+            other
+        ),
+    }
+    (vars, vec![f1, f2], target)
 }
 
 // CEP:WHAT: Builds the branch-and-bound fixture: x + y = 3/2 over the non-negative integers (the relaxation is fractional at every feasible point and the branch tree's leaves are simplex- or box-refuted).

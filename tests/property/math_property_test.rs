@@ -1,12 +1,12 @@
 // CEP:FILE: tests/property/math_property_test.rs
-// CEP:WHAT: Property tests for the cold/math engines (design 28.6, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, the Farkas certificates of every refutation re-verified test-side, the simplex verdicts cross-checked against the Fourier-Motzkin oracle with witness replays, and the branch-and-bound verdicts cross-checked against an integer enumeration oracle with integral witness replays.
+// CEP:WHAT: Property tests for the cold/math engines (design 28.6, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, the Farkas certificates of every refutation re-verified test-side, the simplex verdicts cross-checked against the Fourier-Motzkin oracle with witness replays, the branch-and-bound verdicts cross-checked against an integer enumeration oracle with integral witness replays, and the Groebner membership verdicts replayed through the cofactor-expansion oracle.
 // CEP:WHY: The unit pins fix the fixed points; the property families generalize the engines' verdicts over random instances against independently implemented oracles (no shared code with the engines: the test-side Frac type, the expansion map, and the Cramer-rule vertex solver are written from the definitions).
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: test fails when an engine verdict disagrees with its oracle.
 // CEP:ASSUMES: fixed seeds only (48 per family); the generated instances stay inside the engines' named bounds so a bound stop is a test defect, not an engine one.
 // CEP:COST: offline; seconds.
-// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/simplex.rs, and cold/math/bnb.rs.
+// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/simplex.rs, cold/math/bnb.rs, and cold/math/groebner.rs.
 // CEP:SECURITY: the generated instances are bounded by construction.
 
 #![allow(non_upper_case_globals)]
@@ -15,7 +15,8 @@ use core::cmp::Ordering;
 
 use mapt::cold::math::bnb::{self, BnbOutcome};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
-use mapt::cold::math::polynomial::{normalize_ring, Polynomial, RingAtom};
+use mapt::cold::math::groebner::{self, GroebnerOutcome};
+use mapt::cold::math::polynomial::{normalize_ring, Monomial, Polynomial, RingAtom, Term};
 use mapt::cold::math::rational::Rational;
 use mapt::cold::math::simplex::{self, SimplexOutcome};
 
@@ -922,6 +923,230 @@ fn bnb_witnesses_are_integral_and_satisfy_their_systems() {
                     "seed {}: the witness violates an atom",
                     seed
                 );
+            }
+        }
+    }
+}
+
+// CEP:WHAT: Reads an engine polynomial into the oracle's degree-row-keyed coefficient map.
+// CEP:WHY: The Groebner family's bridge: the engine's cofactors, generators, and targets are consumed as plain (row, fraction) maps so every later comparison runs on the test-side arithmetic only.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a variable-space mismatch (a fixture defect).
+// CEP:ASSUMES: the polynomial's canonical invariant (unique rows, nonzero coefficients).
+// CEP:COST: linear in the terms.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn poly_map(vars: u32, poly: &Polynomial) -> std::collections::BTreeMap<Vec<u32>, Frac> {
+    assert_eq!(poly.var_count(), vars, "fixture variable space");
+    let mut map = std::collections::BTreeMap::new();
+    for term in poly.terms() {
+        map.insert(
+            term.monomial.degrees().to_vec(),
+            Frac::new(
+                term.coeff.numerator() as i128,
+                term.coeff.denominator() as i128,
+            ),
+        );
+    }
+    map
+}
+
+// CEP:WHAT: The oracle's naive polynomial product: slotwise degree-row addition and exact-fraction multiplication over the maps.
+// CEP:WHY: The independent expansion arithmetic (no shared code with the engine's schoolbook term product): the membership identity sum h_i f_i = target is recomputed from the definitions.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: the maps stay small (the generated instances are small).
+// CEP:COST: the product's term count.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn naive_mul(
+    a: &std::collections::BTreeMap<Vec<u32>, Frac>,
+    b: &std::collections::BTreeMap<Vec<u32>, Frac>,
+) -> std::collections::BTreeMap<Vec<u32>, Frac> {
+    let mut acc = std::collections::BTreeMap::new();
+    for (ra, ca) in a {
+        for (rb, cb) in b {
+            let row: Vec<u32> = ra.iter().zip(rb.iter()).map(|(x, y)| x + y).collect();
+            let entry = acc.entry(row).or_insert(Frac::int(0));
+            *entry = entry.add(ca.mul(*cb));
+        }
+    }
+    acc.retain(|_, v| *v != Frac::int(0));
+    acc
+}
+
+// CEP:WHAT: The oracle's naive map addition.
+// CEP:WHY: The combination sum over the cofactor products.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: none.
+// CEP:COST: the maps' union.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn naive_add(
+    a: &std::collections::BTreeMap<Vec<u32>, Frac>,
+    b: &std::collections::BTreeMap<Vec<u32>, Frac>,
+) -> std::collections::BTreeMap<Vec<u32>, Frac> {
+    let mut acc = a.clone();
+    for (row, coeff) in b {
+        let entry = acc.entry(row.clone()).or_insert(Frac::int(0));
+        *entry = entry.add(*coeff);
+    }
+    acc.retain(|_, v| *v != Frac::int(0));
+    acc
+}
+
+// CEP:WHAT: Builds a random small polynomial over two variables (one to three monomials, per-variable exponents in 0..=2, total degree at most 3, coefficients in [-4, 4] \ {0}).
+// CEP:WHY: The Groebner family's fixture generator: small enough that every basis stays far inside the named budgets, varied enough to exercise the pair loop and both reduction arms.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: vars == 2.
+// CEP:COST: constant.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: the generated instances are bounded by construction.
+fn random_groebner_poly(rng: &mut Lcg, vars: u32) -> Polynomial {
+    let mut terms: Vec<Term> = Vec::new();
+    let count = 1 + rng.below(3) as usize;
+    for _ in 0..count {
+        let e0 = rng.below(3) as u32;
+        let e1 = rng.below(3) as u32;
+        if e0 + e1 > 3 {
+            continue;
+        }
+        let mut coeff = rng.range(-4, 4);
+        if coeff == 0 {
+            coeff = 1;
+        }
+        terms.push(Term {
+            monomial: Monomial::new(vars, &[e0, e1]).expect("monomial"),
+            coeff: Rational::from_int(coeff).expect("coeff"),
+        });
+    }
+    if terms.is_empty() {
+        terms.push(Term {
+            monomial: Monomial::constant(vars).expect("monomial"),
+            coeff: Rational::from_int(1).expect("coeff"),
+        });
+    }
+    Polynomial::from_terms(vars, terms).expect("polynomial")
+}
+
+#[test]
+// CEP:WHAT: The Groebner membership verdicts replay through the certificate package (48 seeds x 4 instances): targets constructed in the ideal must come out Member with cofactors whose NAIVE test-side expansion (slotwise row addition over exact fractions, no shared code with the engine) reproduces the target map, random targets decide either way with every accepted certificate replaying through the checkers, and every NotMember claim carries a nonzero normal form.
+// CEP:WHY: The Groebner engine's two arms generalize over random instances: the Member arm's identity is verified by independent arithmetic (the same discipline as the normalization family), and the NotMember arm's claim is verified by the four-part basis replay - a verdict without a replaying certificate fails the seed.
+// CEP:STATUS: complete
+// CEP:FAILURE: fails on any verdict deviation, replay rejection, or expansion mismatch.
+// CEP:ASSUMES: the generated systems stay inside the engines' named bounds (they do: degree <= 6, a handful of basis elements).
+// CEP:COST: linear in the seeds.
+// CEP:EVIDENCE: cold/math/groebner.rs (CEP:EVIDENCE groebner_verdicts_replay_through_certificates).
+// CEP:SECURITY: the generated instances are bounded by construction.
+fn groebner_verdicts_replay_through_certificates() {
+    for seed in 0..kSeeds {
+        let mut rng = Lcg(seed.wrapping_mul(0x6C0F2D81B27A1E5F) | 1);
+        for _ in 0..4 {
+            let vars = 2u32;
+            let f1 = random_groebner_poly(&mut rng, vars);
+            let f2 = random_groebner_poly(&mut rng, vars);
+            // CEP:NOTE: arm A - a target CONSTRUCTED in the ideal: the engine must
+            // decide Member, and the returned cofactors must expand (naively,
+            // test-side) to exactly the target.
+            let c1 = random_groebner_poly(&mut rng, vars);
+            let c2 = random_groebner_poly(&mut rng, vars);
+            let target = c1
+                .mul(&f1)
+                .expect("mul")
+                .add(&c2.mul(&f2).expect("mul"))
+                .expect("add");
+            let generators = [f1.clone(), f2.clone()];
+            match groebner::solve(vars, &generators, &target).expect("solve") {
+                GroebnerOutcome::Member { cofactors, basis } => {
+                    assert_eq!(cofactors.len(), 2, "seed {}", seed);
+                    let mut expanded =
+                        naive_mul(&poly_map(vars, &cofactors[0]), &poly_map(vars, &f1));
+                    expanded = naive_add(
+                        &expanded,
+                        &naive_mul(&poly_map(vars, &cofactors[1]), &poly_map(vars, &f2)),
+                    );
+                    assert_eq!(
+                        expanded,
+                        poly_map(vars, &target),
+                        "seed {}: the cofactor expansion disagrees with the target map",
+                        seed
+                    );
+                    assert!(
+                        groebner::verify_membership(vars, &generators, &target, &cofactors)
+                            .expect("verify"),
+                        "seed {}: the membership certificate did not replay",
+                        seed
+                    );
+                    // CEP:NOTE: the delivered basis is the same one the decision used;
+                    // its verification replay must also accept (Buchberger's criterion
+                    // holds on every delivered basis).
+                    for (b, cof) in basis.elements.iter().zip(basis.generator_cofactors.iter()) {
+                        let mut expansion =
+                            naive_mul(&poly_map(vars, &cof[0]), &poly_map(vars, &f1));
+                        expansion = naive_add(
+                            &expansion,
+                            &naive_mul(&poly_map(vars, &cof[1]), &poly_map(vars, &f2)),
+                        );
+                        assert_eq!(
+                            expansion,
+                            poly_map(vars, b),
+                            "seed {}: a basis containment witness disagrees with the expansion",
+                            seed
+                        );
+                    }
+                }
+                other => panic!(
+                    "seed {}: a constructed ideal member decided {:?}",
+                    seed, other
+                ),
+            }
+            // CEP:NOTE: arm B - a random target: either verdict is legal, but its
+            // certificate must replay (Member: the naive expansion; NotMember: the
+            // four-part basis verification with a nonzero normal form).
+            let random_target = random_groebner_poly(&mut rng, vars);
+            match groebner::solve(vars, &generators, &random_target).expect("solve") {
+                GroebnerOutcome::Member { cofactors, basis } => {
+                    let mut expanded =
+                        naive_mul(&poly_map(vars, &cofactors[0]), &poly_map(vars, &f1));
+                    expanded = naive_add(
+                        &expanded,
+                        &naive_mul(&poly_map(vars, &cofactors[1]), &poly_map(vars, &f2)),
+                    );
+                    assert_eq!(
+                        expanded,
+                        poly_map(vars, &random_target),
+                        "seed {}: the member arm's expansion disagrees",
+                        seed
+                    );
+                    assert!(
+                        groebner::verify_membership(vars, &generators, &random_target, &cofactors)
+                            .expect("verify"),
+                        "seed {}: the membership certificate did not replay",
+                        seed
+                    );
+                    let _ = basis;
+                }
+                GroebnerOutcome::NotMember { normal_form, basis } => {
+                    assert!(
+                        !normal_form.is_zero(),
+                        "seed {}: a zero normal form claim",
+                        seed
+                    );
+                    assert!(
+                        groebner::verify_nonmembership(
+                            vars,
+                            &generators,
+                            &random_target,
+                            &normal_form,
+                            &basis
+                        )
+                        .expect("verify"),
+                        "seed {}: the non-membership certificate did not replay",
+                        seed
+                    );
+                }
             }
         }
     }

@@ -1,12 +1,12 @@
 // CEP:FILE: tests/unit/cold/math_test.rs
-// CEP:WHAT: Unit tests for the cold/math engines (design 28.6, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), the simplex decision core with witness models and strict-phase refutations, the branch-and-bound integer engine with tightening and budget stops, and the checker's accept and reject paths - every MathError variant is exercised.
+// CEP:WHAT: Unit tests for the cold/math engines (design 28.6, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), the simplex decision core with witness models and strict-phase refutations, the branch-and-bound integer engine with tightening and budget stops, the Groebner-basis engine's membership decisions with cofactor certificates (both arms, the replay paths, the zero-ideal edge), and the checker's accept and reject paths - every MathError variant is exercised.
 // CEP:WHY: Design 28.6 requires the engines' conclusions to be certificate-backed; the unit pins cover the exact failure vocabulary (Law 6) and the fixed-point identities the property families then generalize over random instances.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: tests fail loudly on any verdict deviation.
 // CEP:ASSUMES: production constants from config/limits.rs.
 // CEP:COST: offline; runtime cost irrelevant.
-// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/farkas.rs, cold/math/simplex.rs, cold/math/bnb.rs, and config/limits.rs (kMaxBnbTightenRounds).
+// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/farkas.rs, cold/math/simplex.rs, cold/math/bnb.rs, cold/math/groebner.rs, and config/limits.rs (kMaxBnbTightenRounds).
 // CEP:SECURITY: the bound failures are exercised here and in security/phase6_bounds_test.rs.
 
 #![allow(non_upper_case_globals)]
@@ -14,6 +14,7 @@
 use mapt::cold::math::bnb::{self, BnbOutcome};
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
+use mapt::cold::math::groebner::{self, GroebnerOutcome};
 use mapt::cold::math::polynomial::{
     normalize_abelian, normalize_ring, verify_normalization, Monomial, Polynomial, RingAtom, Term,
 };
@@ -901,4 +902,338 @@ fn bnb_tighten_rounds_exercised() {
         }
         other => panic!("expected a feasible decision past the cap, got {:?}", other),
     }
+}
+
+// CEP:WHAT: Builds a polynomial from (coefficient, exponent-row) pairs.
+// CEP:WHY: Readable Groebner fixtures without nested slice literals.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: every row's length equals vars.
+// CEP:COST: linear in the terms.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn poly_terms(vars: u32, atoms: &[(i64, Vec<u32>)]) -> Polynomial {
+    let terms = atoms
+        .iter()
+        .map(|(c, row)| Term {
+            monomial: Monomial::new(vars, row).expect("monomial"),
+            coeff: Rational::from_int(*c).expect("coeff"),
+        })
+        .collect();
+    Polynomial::from_terms(vars, terms).expect("polynomial")
+}
+
+#[test]
+// CEP:WHAT: The Groebner engine decides an ideal-membership case exactly: over the generators x - y and y - 1, the target 5x - 3y - 2xy = (5 - 2y)(x - y) - 2y(y - 1) comes out Member with exactly those cofactors, the basis has the two phase-A elements, and the checker replays the expansion.
+// CEP:WHY: The Member arm of design 28.6's certificate discipline (Spec 22 section 8): the cofactor vector is the membership witness, and the exact values pin the deterministic first-divisor reduction end to end.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, cofactor values, basis size, or checker verdict.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/groebner.rs (CEP:EVIDENCE groebner_decides_ideal_membership).
+// CEP:SECURITY: none.
+fn groebner_decides_ideal_membership() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = poly_terms(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = poly_terms(vars, &[(5, vec![1, 0]), (-3, vec![0, 1]), (-2, vec![1, 1])]); // 5x - 3y - 2xy
+    match groebner::solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve") {
+        GroebnerOutcome::Member { cofactors, basis } => {
+            assert_eq!(cofactors.len(), 2);
+            assert_eq!(
+                cofactors[0],
+                poly_terms(vars, &[(5, vec![0, 0]), (-2, vec![0, 1])])
+            );
+            assert_eq!(cofactors[1], poly_terms(vars, &[(-2, vec![0, 1])]));
+            assert_eq!(basis.elements.len(), 2);
+            assert!(
+                groebner::verify_membership(vars, &[f1, f2], &target, &cofactors).expect("verify")
+            );
+        }
+        other => panic!("expected a membership decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Groebner engine refutes a non-membership case exactly: over xy - 1 and x^2 - 1, the target x^3 - y^2 (which vanishes at the common zero (1, 1) but not at (-1, -1)) comes out NotMember with exactly the normal form y - 1 against the four-element basis the pair loop completed, and the four-part checker accepts the certificate.
+// CEP:WHY: The NotMember arm of design 28.6's certificate discipline (Spec 22 section 8): the nonzero normal form is the canonical counter-witness, its non-membership resting on the replayed basis verification.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, normal form, basis size, or checker verdict.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/groebner.rs (CEP:EVIDENCE groebner_refutes_nonmembership).
+// CEP:SECURITY: none.
+fn groebner_refutes_nonmembership() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 1]), (-1, vec![0, 0])]); // xy - 1
+    let f2 = poly_terms(vars, &[(1, vec![2, 0]), (-1, vec![0, 0])]); // x^2 - 1
+    let target = poly_terms(vars, &[(1, vec![3, 0]), (-1, vec![0, 2])]); // x^3 - y^2
+    match groebner::solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve") {
+        GroebnerOutcome::NotMember { normal_form, basis } => {
+            assert_eq!(
+                normal_form,
+                poly_terms(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])])
+            );
+            assert_eq!(basis.elements.len(), 4);
+            assert!(
+                groebner::verify_nonmembership(vars, &[f1, f2], &target, &normal_form, &basis)
+                    .expect("verify")
+            );
+        }
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Buchberger pair loop completes the basis: over xy - 1 and x^2 - 1 the S-polynomial y - x and the second addition 1 - y^2 join the phase-A pair (final size four, six pairs processed), and the membership case 5xy + y - x - 5 = (x + 5)(xy - 1) - y(x^2 - 1) comes out Member with exactly those cofactors.
+// CEP:WHY: The pair loop is the algorithm's completion step (Spec 22 section 8): without it the basis would not be Groebner and the membership decisions could not be trusted; the exact cofactor values pin the S-polynomial bookkeeping.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong basis size, verdict, cofactor values, or checker verdict.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/groebner.rs (CEP:EVIDENCE groebner_pair_loop_adds_basis_elements).
+// CEP:SECURITY: none.
+fn groebner_pair_loop_adds_basis_elements() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 1]), (-1, vec![0, 0])]); // xy - 1
+    let f2 = poly_terms(vars, &[(1, vec![2, 0]), (-1, vec![0, 0])]); // x^2 - 1
+    let target = poly_terms(
+        vars,
+        &[
+            (5, vec![1, 1]),
+            (1, vec![0, 1]),
+            (-1, vec![1, 0]),
+            (-5, vec![0, 0]),
+        ],
+    ); // 5xy + y - x - 5
+    match groebner::solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve") {
+        GroebnerOutcome::Member { cofactors, basis } => {
+            assert_eq!(basis.elements.len(), 4);
+            assert_eq!(cofactors.len(), 2);
+            assert_eq!(
+                cofactors[0],
+                poly_terms(vars, &[(1, vec![1, 0]), (5, vec![0, 0])])
+            );
+            assert_eq!(cofactors[1], poly_terms(vars, &[(-1, vec![0, 1])]));
+            assert!(
+                groebner::verify_membership(vars, &[f1, f2], &target, &cofactors).expect("verify")
+            );
+        }
+        other => panic!("expected a membership decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Groebner checker's accept and reject paths: a scaled cofactor and a tampered normal form are rejected (false), a wrong cofactor count and a truncated basis cofactor vector are the loud CertificateShape, a swapped basis cofactor vector and a non-Groebner partial basis are rejected by the replays.
+// CEP:WHY: The checkers are the trust boundary of the Groebner claims (design 28.6, Spec 19's replay discipline): every defective certificate must land in its named rejection path, never a silent pass.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on any unexpected accept, reject, or error kind.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/groebner.rs (CEP:EVIDENCE groebner_certificate_replay_paths).
+// CEP:SECURITY: the rejection paths are the security surface of the certificate claims.
+fn groebner_certificate_replay_paths() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 1]), (-1, vec![0, 0])]); // xy - 1
+    let f2 = poly_terms(vars, &[(1, vec![2, 0]), (-1, vec![0, 0])]); // x^2 - 1
+    let member_target = poly_terms(
+        vars,
+        &[
+            (5, vec![1, 1]),
+            (1, vec![0, 1]),
+            (-1, vec![1, 0]),
+            (-5, vec![0, 0]),
+        ],
+    );
+    let not_member_target = poly_terms(vars, &[(1, vec![3, 0]), (-1, vec![0, 2])]);
+    let member = groebner::solve(vars, &[f1.clone(), f2.clone()], &member_target).expect("solve");
+    let not_member =
+        groebner::solve(vars, &[f1.clone(), f2.clone()], &not_member_target).expect("solve");
+    let (member_cofactors, member_basis) = match &member {
+        GroebnerOutcome::Member { cofactors, basis } => (cofactors.clone(), basis.clone()),
+        other => panic!("expected a membership decision, got {:?}", other),
+    };
+    let (normal_form, basis) = match &not_member {
+        GroebnerOutcome::NotMember { normal_form, basis } => (normal_form.clone(), basis.clone()),
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    };
+    // CEP:NOTE: the honest certificates replay (accept).
+    assert!(groebner::verify_membership(
+        vars,
+        &[f1.clone(), f2.clone()],
+        &member_target,
+        &member_cofactors
+    )
+    .expect("verify"));
+    assert!(groebner::verify_nonmembership(
+        vars,
+        &[f1.clone(), f2.clone()],
+        &not_member_target,
+        &normal_form,
+        &basis
+    )
+    .expect("verify"));
+    // CEP:NOTE: a scaled cofactor breaks the expansion identity (reject).
+    let mut scaled = member_cofactors.clone();
+    scaled[0] = scaled[0]
+        .scale(&Rational::from_int(3).expect("3"))
+        .expect("scale");
+    assert!(
+        !groebner::verify_membership(vars, &[f1.clone(), f2.clone()], &member_target, &scaled)
+            .expect("verify")
+    );
+    // CEP:NOTE: a wrong cofactor count is the loud shape rejection.
+    expect_err(
+        groebner::verify_membership(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &member_target,
+            &member_cofactors[..1],
+        ),
+        MathError::CertificateShape,
+    );
+    // CEP:NOTE: a tampered normal form is rejected by the reduction replay.
+    let tampered = normal_form
+        .add(&poly_terms(vars, &[(1, vec![0, 0])]))
+        .expect("add");
+    assert!(!groebner::verify_nonmembership(
+        vars,
+        &[f1.clone(), f2.clone()],
+        &not_member_target,
+        &tampered,
+        &basis
+    )
+    .expect("verify"));
+    // CEP:NOTE: a swapped basis cofactor vector breaks the containment expansion (reject).
+    let mut swapped = basis.clone();
+    swapped.generator_cofactors.swap(0, 1);
+    assert!(!groebner::verify_nonmembership(
+        vars,
+        &[f1.clone(), f2.clone()],
+        &not_member_target,
+        &normal_form,
+        &swapped
+    )
+    .expect("verify"));
+    // CEP:NOTE: a truncated inner cofactor vector is the loud shape rejection.
+    let mut truncated = basis.clone();
+    truncated.generator_cofactors[0].pop();
+    expect_err(
+        groebner::verify_nonmembership(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &not_member_target,
+            &normal_form,
+            &truncated,
+        ),
+        MathError::CertificateShape,
+    );
+    // CEP:NOTE: a partial basis (one element, its honest cofactor) fails part 2 - the
+    // dropped generator does not reduce to zero modulo it (reject, not error).
+    let partial_basis = member_basis.elements[..1].to_vec();
+    let partial_cof = member_basis.generator_cofactors[..1].to_vec();
+    let partial = mapt::cold::math::groebner::GroebnerBasis {
+        elements: partial_basis,
+        generator_cofactors: partial_cof,
+    };
+    assert!(!groebner::verify_nonmembership(
+        vars,
+        &[f1.clone(), f2.clone()],
+        &member_target,
+        &poly_terms(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]),
+        &partial
+    )
+    .expect("verify"));
+}
+
+#[test]
+// CEP:WHAT: The zero-ideal edge: all-zero generators leave the basis empty - the zero target is a Member with all-zero cofactors, a nonzero target is a NotMember whose normal form is the target itself, and a dropped zero generator keeps the cofactor indexing over the original generators (the second generator's unit cofactor).
+// CEP:WHY: The empty-basis paths of both arms and the verifiers must stay sound at the degenerate end of the fragment (Spec 22 section 8); a silent mis-indexed cofactor vector here would corrupt every witness.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, cofactor values, basis size, or checker verdict.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/groebner.rs (CEP:EVIDENCE groebner_zero_generators_edge).
+// CEP:SECURITY: none.
+fn groebner_zero_generators_edge() {
+    let vars = 2u32;
+    let zero = Polynomial::zero(vars).expect("zero");
+    let f2 = poly_terms(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+                                                                     // CEP:NOTE: the empty ideal {0}: the zero target is a member, x is not.
+    let zero_target = Polynomial::zero(vars).expect("zero");
+    match groebner::solve(vars, &[zero.clone(), zero.clone()], &zero_target).expect("solve") {
+        GroebnerOutcome::Member { cofactors, basis } => {
+            assert_eq!(basis.elements.len(), 0);
+            assert_eq!(cofactors.len(), 2);
+            assert!(cofactors.iter().all(|c| c.is_zero()));
+            assert!(groebner::verify_membership(
+                vars,
+                &[zero.clone(), zero.clone()],
+                &zero_target,
+                &cofactors
+            )
+            .expect("verify"));
+        }
+        other => panic!("expected a membership decision, got {:?}", other),
+    }
+    let x = poly_terms(vars, &[(1, vec![1, 0])]);
+    match groebner::solve(vars, &[zero.clone(), zero.clone()], &x.clone()).expect("solve") {
+        GroebnerOutcome::NotMember { normal_form, basis } => {
+            assert_eq!(normal_form, x);
+            assert_eq!(basis.elements.len(), 0);
+            assert!(groebner::verify_nonmembership(
+                vars,
+                &[zero.clone(), zero.clone()],
+                &x,
+                &normal_form,
+                &basis
+            )
+            .expect("verify"));
+        }
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    }
+    // CEP:NOTE: a dropped zero generator keeps the cofactor vector indexed over the
+    // original generators: y - 1 is a member with cofactors [0, 1].
+    let target = poly_terms(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]);
+    match groebner::solve(vars, &[zero.clone(), f2.clone()], &target.clone()).expect("solve") {
+        GroebnerOutcome::Member { cofactors, basis } => {
+            assert_eq!(basis.elements.len(), 1);
+            assert!(cofactors[0].is_zero());
+            assert_eq!(cofactors[1], poly_terms(vars, &[(1, vec![0, 0])]));
+            assert!(
+                groebner::verify_membership(vars, &[zero, f2], &target, &cofactors)
+                    .expect("verify")
+            );
+        }
+        other => panic!("expected a membership decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Groebner decision is deterministic: two solves over the same generators and target return structurally identical outcomes, and the injectable-for-tests entry at production budgets returns the same outcome as the production entry.
+// CEP:WHY: The replay discipline (Spec 19, CEP&CC 38.10) rests on the solve's determinism: the same inputs must produce the same basis, cofactors, and normal form, or the checkers' replays would not pin the claims.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on any structural deviation between the runs.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/groebner.rs (CEP:EVIDENCE groebner_solve_is_deterministic) and its CEP:HPC-DETERMINISM note.
+// CEP:SECURITY: none.
+fn groebner_solve_is_deterministic() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 1]), (-1, vec![0, 0])]); // xy - 1
+    let f2 = poly_terms(vars, &[(1, vec![2, 0]), (-1, vec![0, 0])]); // x^2 - 1
+    let target = poly_terms(vars, &[(1, vec![3, 0]), (-1, vec![0, 2])]); // x^3 - y^2
+    let first = groebner::solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve");
+    let second = groebner::solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve");
+    assert_eq!(first, second);
+    let injected = groebner::solve_with_budgets(
+        vars,
+        &[f1.clone(), f2.clone()],
+        &target,
+        mapt_config::limits::kMaxGroebnerPairs,
+        mapt_config::limits::kMaxGroebnerBasisSize,
+        mapt_config::limits::kMaxGroebnerReductionSteps,
+    )
+    .expect("solve");
+    assert_eq!(first, injected);
 }

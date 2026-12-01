@@ -1,5 +1,5 @@
 // CEP:FILE: tests/security/phase6_bounds_test.rs
-// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, the simplex pivot budget, the branch-and-bound node budget, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
+// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, the simplex pivot budget, the branch-and-bound node budget, the Groebner pair budget, basis capacity, and reduction budget, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
 // CEP:WHY: CEP&CC 34.3 and design 20.2: every Phase 6 bound must be exercised on the production code path; the term and derived-row caps are denial-of-service guards (unbounded polynomial blowup or pair explosion would hang the run), and the rational component bound is the Severity 0 arithmetic-overflow guard.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
@@ -14,13 +14,15 @@
 use mapt::cold::math::bnb;
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{LinearAtom, LinearSystem};
+use mapt::cold::math::groebner;
 use mapt::cold::math::polynomial::{normalize_ring, Monomial, Polynomial, RingAtom, Term};
 use mapt::cold::math::rational::Rational;
 use mapt::cold::math::simplex;
 use mapt::cold::math::MathError;
 use mapt_config::limits::{
-    kMaxBnbNodes, kMaxFmDerivedRows, kMaxFmRounds, kMaxLinearAtoms, kMaxPolynomialDegree,
-    kMaxPolynomialTerms, kMaxPolynomialVars, kMaxRationalComponent, kMaxSimplexPivots,
+    kMaxBnbNodes, kMaxFmDerivedRows, kMaxFmRounds, kMaxGroebnerBasisSize, kMaxGroebnerPairs,
+    kMaxGroebnerReductionSteps, kMaxLinearAtoms, kMaxPolynomialDegree, kMaxPolynomialTerms,
+    kMaxPolynomialVars, kMaxRationalComponent, kMaxSimplexPivots,
 };
 
 // CEP:WHAT: Builds a rational or fails the test.
@@ -400,4 +402,120 @@ fn bnb_node_budget_loud() {
     // CEP:NOTE: the production entry (full budget) decides the same system.
     assert!(bnb::decide(&system).is_ok());
     let _ = kMaxBnbNodes;
+}
+
+// CEP:WHAT: Builds a polynomial from (coefficient, exponent-row) pairs (the Groebner fixtures).
+// CEP:WHY: Readable polynomial fixtures for the budget pins.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on fixture failure.
+// CEP:ASSUMES: every row's length equals vars.
+// CEP:COST: linear in the terms.
+// CEP:EVIDENCE: used by this file.
+// CEP:SECURITY: none.
+fn gpoly(vars: u32, atoms: &[(i64, Vec<u32>)]) -> Polynomial {
+    let terms = atoms
+        .iter()
+        .map(|(c, row)| Term {
+            monomial: Monomial::new(vars, row).expect("monomial"),
+            coeff: Rational::from_int(*c).expect("coeff"),
+        })
+        .collect();
+    Polynomial::from_terms(vars, terms).expect("polynomial")
+}
+
+#[test]
+// CEP:WHAT: The Groebner pair budget fires loudly at a tiny injected budget on the production solve path (the injectable-for-tests entry delegates with the named constant in production).
+// CEP:WHY: Design 20.2: the pair budget is the denial-of-service guard for adversarial generator systems whose Buchberger pair count explodes; the stop must be the named error, never a hang or a pretended decision.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the budget is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxGroebnerPairs) and cold/math/groebner.rs (solve_with_budgets).
+// CEP:SECURITY: the budget is enforced on the production path.
+fn groebner_pair_budget_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: x - y and y - 1 form a complete phase-A basis; the pair loop's
+    // first S-polynomial pop exceeds a zero budget.
+    let f1 = gpoly(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = gpoly(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = gpoly(vars, &[(1, vec![1, 0])]); // x
+    expect_err(
+        groebner::solve_with_budgets(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &target,
+            0,
+            kMaxGroebnerBasisSize,
+            kMaxGroebnerReductionSteps,
+        ),
+        MathError::GroebnerPairBudget,
+    );
+    // CEP:NOTE: the production entry (full budget) decides the same system.
+    assert!(groebner::solve(vars, &[f1, f2], &target).is_ok());
+    let _ = kMaxGroebnerPairs;
+}
+
+#[test]
+// CEP:WHAT: The Groebner basis capacity fires loudly at a tiny injected cap on the production solve path (phase A's second generator exceeds a cap of one).
+// CEP:WHY: Design 20.2: the basis cap bounds the basis and its containment-cofactor storage; the stop must be the named error, never unbounded growth.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the cap is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxGroebnerBasisSize) and cold/math/groebner.rs (solve_with_budgets).
+// CEP:SECURITY: the cap is enforced on the production path.
+fn groebner_basis_capacity_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: x - y and y - 1 both survive phase A (neither reduces against the
+    // other), so the second addition exceeds a cap of one.
+    let f1 = gpoly(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = gpoly(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = gpoly(vars, &[(1, vec![1, 0])]); // x
+    expect_err(
+        groebner::solve_with_budgets(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &target,
+            kMaxGroebnerPairs,
+            1,
+            kMaxGroebnerReductionSteps,
+        ),
+        MathError::GroebnerBasisCapacity,
+    );
+    // CEP:NOTE: the production entry (full cap) decides the same system.
+    assert!(groebner::solve(vars, &[f1, f2], &target).is_ok());
+    let _ = kMaxGroebnerBasisSize;
+}
+
+#[test]
+// CEP:WHAT: The Groebner reduction budget fires loudly at a tiny injected budget on the production solve path (the pair loop's first S-polynomial reduction needs a step past a zero budget).
+// CEP:WHY: Design 20.2: the reduction budget bounds every reduction run (phase A, the pair loop, the target decision, the checker's replays); the stop must be the named error, never an unbounded reduction chain.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the budget is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxGroebnerReductionSteps) and cold/math/groebner.rs (solve_with_budgets).
+// CEP:SECURITY: the budget is enforced on the production path.
+fn groebner_reduction_budget_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: phase A adds both generators without reduction steps (neither
+    // leading monomial divides the other), and the pair loop's first S-polynomial
+    // x - y^2 reduces by y - 1 - the step past the zero budget fires.
+    let f1 = gpoly(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = gpoly(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = gpoly(vars, &[(1, vec![1, 0])]); // x
+    expect_err(
+        groebner::solve_with_budgets(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &target,
+            kMaxGroebnerPairs,
+            kMaxGroebnerBasisSize,
+            0,
+        ),
+        MathError::GroebnerReductionBudget,
+    );
+    // CEP:NOTE: the production entry (full budget) decides the same system.
+    assert!(groebner::solve(vars, &[f1, f2], &target).is_ok());
+    let _ = kMaxGroebnerReductionSteps;
 }
