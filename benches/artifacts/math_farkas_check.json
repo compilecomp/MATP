@@ -2,11 +2,11 @@
   "bench": "CEP-BENCH-0015",
   "name": "math_farkas_check",
   "iterations": 500,
-  "cycles_median": 462.448,
-  "cycles_min": 461.912,
+  "cycles_median": 462.364,
+  "cycles_min": 461.824,
   "rustc": "1.99.0",
   "profile": "release",
   "target": "x86-64",
   "cycle_counter": "serialized-rdtsc",
-  "date_unix": 1796094919
+  "date_unix": 1796147223
 }

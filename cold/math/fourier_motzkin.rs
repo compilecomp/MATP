@@ -27,7 +27,7 @@ use super::MathError;
 /// CEP:COST: an enum.
 /// CEP:EVIDENCE: unit/cold/math_test.rs::fm_decides_feasible_system.
 /// CEP:SECURITY: none.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FmOutcome {
     /// The system is feasible over Q: no false constant row survived the elimination (FM completeness, Spec 22 section 4).
     Feasible,
@@ -66,7 +66,7 @@ impl fmt::Display for FmOutcome {
 /// CEP:COST: the coefficient row plus 16 bytes.
 /// CEP:EVIDENCE: unit/cold/math_test.rs::fm_decides_feasible_system.
 /// CEP:SECURITY: validated at the system boundary.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinearAtom {
     /// CEP:WHAT: The coefficient per variable (dense row).
     /// CEP:WHY: The combination reads rows slotwise; the dense form keeps the slot arithmetic direct.
@@ -105,7 +105,7 @@ pub struct LinearAtom {
 /// CEP:COST: the atom vector.
 /// CEP:EVIDENCE: security/phase6_bounds_test.rs::{linear_atom_bound_loud, fm_derived_row_bound_loud}.
 /// CEP:SECURITY: the capacities are the input-validation boundary for untrusted systems.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinearSystem {
     /// CEP:WHAT: The shared variable count.
     /// CEP:WHY: One elimination round per variable; the round budget compares against it.

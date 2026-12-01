@@ -132,6 +132,15 @@ CEP_BASELINES = {
     # discipline exists to surface; F4's advantage is expected on dense
     # large-degree systems, not here.
     "math_f4_solve": 292309.98,
+
+    # CEP:NOTE: Phase 6e (CEP-1073 narrowed three times) addition recorded
+    # 2026-12-01: math_cooper_solve (one quantified variable eliminated over
+    # the four-candidate Ferrante-Rackoff set - x0 <= x1 + 1 and 0 <= x0 with
+    # x0 existential - each substituted system decided by the simplex core).
+    # At ~9.2K cycles/op the QE surface is ~20x cheaper than the Groebner
+    # engines on their fixture: one round of four tiny simplex decisions is
+    # the whole run.
+    "math_cooper_solve": 9180.28,
 }
 
 

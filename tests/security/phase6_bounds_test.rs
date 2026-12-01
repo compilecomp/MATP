@@ -1,5 +1,5 @@
 // CEP:FILE: tests/security/phase6_bounds_test.rs
-// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, the simplex pivot budget, the branch-and-bound node budget, the Groebner pair budget, basis capacity, and reduction budget, the F4 pair budget and matrix row/column capacities, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
+// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, the simplex pivot budget, the branch-and-bound node budget, the Groebner pair budget, basis capacity, and reduction budget, the F4 pair budget and matrix row/column capacities, the Cooper coefficient, candidate, and disjunct caps, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
 // CEP:WHY: CEP&CC 34.3 and design 20.2: every Phase 6 bound must be exercised on the production code path; the term and derived-row caps are denial-of-service guards (unbounded polynomial blowup or pair explosion would hang the run), and the rational component bound is the Severity 0 arithmetic-overflow guard.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
@@ -12,6 +12,7 @@
 #![allow(non_upper_case_globals)]
 
 use mapt::cold::math::bnb;
+use mapt::cold::math::cooper;
 use mapt::cold::math::f4;
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{LinearAtom, LinearSystem};
@@ -21,10 +22,10 @@ use mapt::cold::math::rational::Rational;
 use mapt::cold::math::simplex;
 use mapt::cold::math::MathError;
 use mapt_config::limits::{
-    kMaxBnbNodes, kMaxF4MatrixColumns, kMaxF4MatrixRows, kMaxFmDerivedRows, kMaxFmRounds,
-    kMaxGroebnerBasisSize, kMaxGroebnerPairs, kMaxGroebnerReductionSteps, kMaxLinearAtoms,
-    kMaxPolynomialDegree, kMaxPolynomialTerms, kMaxPolynomialVars, kMaxRationalComponent,
-    kMaxSimplexPivots,
+    kMaxBnbNodes, kMaxCooperCandidates, kMaxCooperCoefficients, kMaxCooperDisjuncts,
+    kMaxF4MatrixColumns, kMaxF4MatrixRows, kMaxFmDerivedRows, kMaxFmRounds, kMaxGroebnerBasisSize,
+    kMaxGroebnerPairs, kMaxGroebnerReductionSteps, kMaxLinearAtoms, kMaxPolynomialDegree,
+    kMaxPolynomialTerms, kMaxPolynomialVars, kMaxRationalComponent, kMaxSimplexPivots,
 };
 
 // CEP:WHAT: Builds a rational or fails the test.
@@ -59,6 +60,18 @@ fn expect_err<T: core::fmt::Debug>(result: Result<T, MathError>, kind: MathError
 // CEP:COST: linear in vars.
 // CEP:EVIDENCE: used by this file.
 // CEP:SECURITY: none.
+fn lin_atom(vars: u32, coeffs: &[i64], constant: i64, strict: bool) -> LinearAtom {
+    let _ = &vars;
+    LinearAtom {
+        coeffs: coeffs
+            .iter()
+            .map(|c| Rational::from_int(*c).expect("coeff"))
+            .collect(),
+        constant: Rational::from_int(constant).expect("constant"),
+        strict,
+    }
+}
+
 fn const_atom(vars: u32, constant: i64) -> LinearAtom {
     LinearAtom {
         coeffs: vec![Rational::zero(); vars as usize],
@@ -623,4 +636,95 @@ fn f4_matrix_column_capacity_loud() {
     // CEP:NOTE: the production entry (full cap) decides the same system.
     assert!(f4::f4_solve(vars, &[f1, f2], &target).is_ok());
     let _ = kMaxF4MatrixColumns;
+}
+
+#[test]
+// CEP:WHAT: The Cooper coefficient cap fires loudly at a tiny injected cap on the production cooper_solve path (a bound atom whose normalized unit-coefficient form exceeds the cap), while the production entry decides the same system.
+// CEP:WHY: Design 20.2: the coefficient cap is the normalization's anti-blowup guard (dividing an atom by a small eliminated coefficient scales the remaining coefficients); the stop must be the named error, never silent growth.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the cap is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxCooperCoefficients) and cold/math/cooper.rs (cooper_solve_with_budgets).
+// CEP:SECURITY: the cap is enforced on the production path.
+fn cooper_coefficient_bound_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: the atom x0 <= 100 x1 normalizes to a unit x0 coefficient by
+    // dividing by 1 - the normalized row keeps the 100 on x1, so a cap of 4
+    // fires; the production cap admits it.
+    let a1 = lin_atom(vars, &[1, -100], 0, false); // x0 - 100 x1 <= 0
+    let a2 = lin_atom(vars, &[-1, 0], -1, false); // x0 >= 1
+    let system = LinearSystem::new(vars, vec![a1, a2]).expect("system");
+    expect_err(
+        cooper::cooper_solve_with_budgets(
+            &system,
+            &[true, false],
+            4,
+            kMaxCooperCandidates,
+            kMaxCooperDisjuncts,
+        ),
+        MathError::CooperCoefficientBound,
+    );
+    assert!(cooper::cooper_solve(&system, &[true, false]).is_ok());
+    let _ = kMaxCooperCoefficients;
+}
+
+#[test]
+// CEP:WHAT: The Cooper candidate cap fires loudly at a tiny injected cap on the production cooper_solve path (the first elimination's Ferrante-Rackoff candidate set exceeds it), while the production entry decides the same system.
+// CEP:WHY: Design 20.2: the candidate cap bounds the per-round enumeration (quadratic in the bound-atom counts through the midpoint pairs); the stop must be the named error, never unbounded work.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the cap is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxCooperCandidates) and cold/math/cooper.rs (cooper_solve_with_budgets).
+// CEP:SECURITY: the cap is enforced on the production path.
+fn cooper_candidate_capacity_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: x0 <= x1 + 1 and 0 <= x0 enumerate four candidates (one upper
+    // shift, one lower shift, one midpoint, zero), so a cap of two fires.
+    let a1 = lin_atom(vars, &[1, -1], -1, false); // x0 <= x1 + 1
+    let a2 = lin_atom(vars, &[-1, 0], 0, false); // 0 <= x0
+    let system = LinearSystem::new(vars, vec![a1, a2]).expect("system");
+    expect_err(
+        cooper::cooper_solve_with_budgets(
+            &system,
+            &[true, false],
+            kMaxCooperCoefficients,
+            2,
+            kMaxCooperDisjuncts,
+        ),
+        MathError::CooperCandidateCapacity,
+    );
+    assert!(cooper::cooper_solve(&system, &[true, false]).is_ok());
+    let _ = kMaxCooperCandidates;
+}
+
+#[test]
+// CEP:WHAT: The Cooper disjunct cap fires loudly at a tiny injected cap on the production cooper_solve path (the first elimination's four feasible witnesses widen the DNF past it), while the production entry decides the same system.
+// CEP:WHY: Design 20.2: the disjunct cap bounds the projected formula's width across the elimination rounds; the stop must be the named error, never unbounded memory.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the cap is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxCooperDisjuncts) and cold/math/cooper.rs (cooper_solve_with_budgets).
+// CEP:SECURITY: the cap is enforced on the production path.
+fn cooper_disjunct_capacity_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: the same system's first elimination yields four feasible
+    // candidates, so the widened DNF passes a cap of two on the third survivor.
+    let a1 = lin_atom(vars, &[1, -1], -1, false); // x0 <= x1 + 1
+    let a2 = lin_atom(vars, &[-1, 0], 0, false); // 0 <= x0
+    let system = LinearSystem::new(vars, vec![a1, a2]).expect("system");
+    expect_err(
+        cooper::cooper_solve_with_budgets(
+            &system,
+            &[true, false],
+            kMaxCooperCoefficients,
+            kMaxCooperCandidates,
+            2,
+        ),
+        MathError::CooperDisjunctCapacity,
+    );
+    assert!(cooper::cooper_solve(&system, &[true, false]).is_ok());
+    let _ = kMaxCooperDisjuncts;
 }

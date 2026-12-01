@@ -1,12 +1,12 @@
 // CEP:FILE: tests/property/math_property_test.rs
-// CEP:WHAT: Property tests for the cold/math engines (design 28.6, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, the Farkas certificates of every refutation re-verified test-side, the simplex verdicts cross-checked against the Fourier-Motzkin oracle with witness replays, the branch-and-bound verdicts cross-checked against an integer enumeration oracle with integral witness replays, the Groebner membership verdicts replayed through the cofactor-expansion oracle, and the F4 batch engine's verdicts cross-checked against the delivered Buchberger engine with every certificate replaying through the shared checkers.
+// CEP:WHAT: Property tests for the cold/math engines (design 28.6, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, the Farkas certificates of every refutation re-verified test-side, the simplex verdicts cross-checked against the Fourier-Motzkin oracle with witness replays, the branch-and-bound verdicts cross-checked against an integer enumeration oracle with integral witness replays, the Groebner membership verdicts replayed through the cofactor-expansion oracle, and the F4 batch engine's verdicts cross-checked against the delivered Buchberger engine with every certificate replaying through the shared checkers, and the Cooper quantifier-elimination engine's verdicts cross-checked against the simplex decision core with witness validity and structural projection checks.
 // CEP:WHY: The unit pins fix the fixed points; the property families generalize the engines' verdicts over random instances against independently implemented oracles (no shared code with the engines: the test-side Frac type, the expansion map, and the Cramer-rule vertex solver are written from the definitions).
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: test fails when an engine verdict disagrees with its oracle.
 // CEP:ASSUMES: fixed seeds only (48 per family); the generated instances stay inside the engines' named bounds so a bound stop is a test defect, not an engine one.
 // CEP:COST: offline; seconds.
-// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/simplex.rs, cold/math/bnb.rs, cold/math/groebner.rs, and cold/math/f4.rs.
+// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/simplex.rs, cold/math/bnb.rs, cold/math/groebner.rs, cold/math/f4.rs, and cold/math/cooper.rs.
 // CEP:SECURITY: the generated instances are bounded by construction.
 
 #![allow(non_upper_case_globals)]
@@ -14,6 +14,7 @@
 use core::cmp::Ordering;
 
 use mapt::cold::math::bnb::{self, BnbOutcome};
+use mapt::cold::math::cooper::{self, CooperOutcome};
 use mapt::cold::math::f4::{self, F4Outcome};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
 use mapt::cold::math::groebner::{self, GroebnerOutcome};
@@ -1286,6 +1287,112 @@ fn f4_verdicts_agree_with_buchberger_engine() {
                     "seed {}: the engines' random-target verdicts disagree: {:?} vs {:?}",
                     seed, buchberger_b, batch_b
                 ),
+            }
+        }
+    }
+}
+
+#[test]
+// CEP:WHAT: The Cooper quantifier-elimination engine's verdicts agree with the delivered simplex decision core (48 seeds x 4 instances over random three-variable systems with a random existential mask): the fully-existential simplex decision and the masked Cooper decision must agree arm for arm, every Feasible witness must satisfy the original atoms, every projection must carry zero columns on the quantified variables and stay simplex-feasible, and every refutation leaf's Farkas certificate must replay through the property file's independent checker.
+// CEP:WHY: The strongest cross-check available for the QE engine: the mask only marks which existentials Cooper eliminates, so the quantified decision must equal the fully-existential one (Theorem 9.2's completeness), and the certificate replays keep each arm's claims honest regardless of the elimination that produced them.
+// CEP:STATUS: complete
+// CEP:FAILURE: fails on any verdict disagreement, witness violation, structural breach, or replay rejection.
+// CEP:ASSUMES: the generated systems stay inside the named bounds (they do: small coefficients, few atoms).
+// CEP:COST: linear in the seeds.
+// CEP:EVIDENCE: cold/math/cooper.rs (CEP:EVIDENCE cooper_verdicts_agree_with_simplex_core).
+// CEP:SECURITY: the generated instances are bounded by construction.
+fn cooper_verdicts_agree_with_simplex_core() {
+    for seed in 0..kSeeds {
+        let mut rng = Lcg(seed.wrapping_mul(0x51_7C_C1_B7_27_22_0A_37) | 1);
+        for _ in 0..4 {
+            let vars = 3u32;
+            let mut atoms = Vec::new();
+            for _ in 0..(4 + rng.below(3) as usize) {
+                let coeffs: Vec<i64> = (0..3).map(|_| (rng.below(7) as i64) - 3).collect();
+                let bound = (rng.below(9) as i64) - 4;
+                atoms.push(make_atom(&coeffs, bound, rng.below(2) == 0));
+            }
+            let system = LinearSystem::new(vars, atoms).expect("system");
+            let mask = [
+                rng.below(2) == 0,
+                rng.below(2) == 0 || rng.below(2) == 0,
+                rng.below(2) == 0,
+            ];
+            if !mask.iter().any(|&q| q) {
+                continue;
+            }
+            let oracle = match simplex::decide(&system).expect("decide") {
+                SimplexOutcome::Feasible(_) => true,
+                SimplexOutcome::Infeasible(_) => false,
+            };
+            match cooper::cooper_solve(&system, &mask).expect("solve") {
+                CooperOutcome::Feasible {
+                    witness,
+                    projections,
+                    ..
+                } => {
+                    assert!(
+                        oracle,
+                        "seed {}: Cooper feasible where simplex refuted",
+                        seed
+                    );
+                    for a in system.atoms() {
+                        let mut value = a.constant;
+                        for (c, v) in a.coeffs.iter().zip(witness.iter()) {
+                            value = value.add(&c.mul(v).expect("mul")).expect("add");
+                        }
+                        let satisfied = if a.strict {
+                            value.numerator() < 0
+                        } else {
+                            value.numerator() <= 0
+                        };
+                        assert!(
+                            satisfied,
+                            "seed {}: the witness violates an original atom",
+                            seed
+                        );
+                    }
+                    assert!(!projections.is_empty(), "seed {}: no projections", seed);
+                    for p in &projections {
+                        for (qi, &q) in mask.iter().enumerate() {
+                            if q {
+                                for a in p.atoms() {
+                                    assert!(
+                                        a.coeffs[qi].is_zero(),
+                                        "seed {}: a projection kept a quantified column",
+                                        seed
+                                    );
+                                }
+                            }
+                        }
+                        match simplex::decide(p).expect("decide") {
+                            SimplexOutcome::Feasible(_) => {}
+                            SimplexOutcome::Infeasible(_) => {
+                                panic!("seed {}: a delivered projection is infeasible", seed)
+                            }
+                        }
+                    }
+                }
+                CooperOutcome::Refuted { refutations, .. } => {
+                    assert!(
+                        !oracle,
+                        "seed {}: Cooper refuted where simplex found a model",
+                        seed
+                    );
+                    assert!(
+                        !refutations.is_empty(),
+                        "seed {}: a refutation with no leaves",
+                        seed
+                    );
+                    // CEP:NOTE: the leaves are the refuting ROUND's substituted
+                    // systems; quantified variables eliminated after that round may
+                    // legitimately keep their columns (the leaf is infeasible over
+                    // all its variables regardless), so only the certificate is
+                    // asserted here.
+                    for (leaf, cert) in &refutations {
+                        check_certificate_independently(leaf, &cert_pairs(cert));
+                    }
+                }
             }
         }
     }

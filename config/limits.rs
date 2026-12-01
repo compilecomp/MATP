@@ -1040,9 +1040,11 @@ pub const kTheoryDlMaxWeight: i64 = 1 << 40;
 pub const kMaxTheoryArity: u32 = 16;
 
 // Phase 6 (revised build order): the cold/math engine bounds (design 28.6,
-// tickets CEP-1060 and CEP-1073 narrowed). The remaining design 28.6 bounds
-// (kMaxCadVariables, kMaxCooperCoefficients) belong to their not-yet-delivered
-// engines and stay ticketed (CEP-1073, narrowed); kMaxBnbNodes,
+// tickets CEP-1060 and CEP-1073 narrowed). The remaining design 28.6 bound
+// kMaxCadVariables belongs to its not-yet-delivered engine and stays ticketed
+// (CEP-1073, narrowed); kMaxCooperCoefficients, kMaxCooperCandidates, and
+// kMaxCooperDisjuncts belong to the delivered Cooper engine (CEP-1073,
+// narrowed again); kMaxBnbNodes,
 // kMaxBnbTightenRounds, and kMaxSimplexPivots belong to the delivered simplex
 // and branch-and-bound engines (CEP-1071, narrowed); kMaxGroebnerPairs,
 // kMaxGroebnerBasisSize, and kMaxGroebnerReductionSteps belong to the
@@ -1199,6 +1201,36 @@ pub const kMaxF4MatrixRows: u32 = 512;
 /// CEP:EVIDENCE: security/phase6_bounds_test.rs::f4_matrix_column_capacity_loud.
 /// CEP:SECURITY: memory and runtime bound on the F4 matrix build.
 pub const kMaxF4MatrixColumns: u32 = 512;
+
+/// CEP:WHAT: Maximum coefficient magnitude (numerator or denominator) of a Cooper atom after the unit-coefficient normalization (design 28.6, ticket CEP-1073 narrowed again).
+/// CEP:WHY: The elimination normalizes every bound atom to a unit coefficient on the eliminated variable by dividing through the coefficient's magnitude, which scales the remaining coefficients; the named cap turns a runaway scaling chain into a loud MathError::CooperCoefficientBound instead of silently unbounded rational growth (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the normalization returns MathError::CooperCoefficientBound past the bound.
+/// CEP:ASSUMES: 2^20 covers the bounded linear workloads of Phase 6; injectable for tests; the cap is per normalized atom.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::cooper_coefficient_bound_loud.
+/// CEP:SECURITY: the coefficient-growth guard on the normalization.
+pub const kMaxCooperCoefficients: u32 = 1_048_576;
+
+/// CEP:WHAT: Maximum number of witness candidates enumerated per (disjunct, variable) elimination round of the Cooper engine (design 28.6, ticket CEP-1073 narrowed again).
+/// CEP:WHY: The small-model candidate set (upper shifts, lower shifts, the pairwise midpoints, zero) grows quadratically in the bound-atom counts; the named cap turns a pair explosion into a loud MathError::CooperCandidateCapacity instead of unbounded work (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the candidate enumeration returns MathError::CooperCandidateCapacity past the bound.
+/// CEP:ASSUMES: 4096 candidates cover the bounded quantified workloads; injectable for tests; the bound-atom counts are already capped by kMaxLinearAtoms so the cap is the anti-blowup guard on top.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::cooper_candidate_capacity_loud.
+/// CEP:SECURITY: the per-round work bound.
+pub const kMaxCooperCandidates: u32 = 4096;
+
+/// CEP:WHAT: Maximum number of disjuncts the Cooper elimination may hold across its quantified variables (design 28.6, ticket CEP-1073 narrowed again).
+/// CEP:WHY: Each surviving witness candidate doubles into a disjunct of the projected formula, so the disjunctive normal form can widen multiplicatively across the eliminated variables; the named cap turns the widening into a loud MathError::CooperDisjunctCapacity instead of unbounded memory (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the elimination returns MathError::CooperDisjunctCapacity past the bound.
+/// CEP:ASSUMES: 256 disjuncts cover the bounded quantified workloads; injectable for tests; the cap bounds the DNF width, the projections, and the refutation list together.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::cooper_disjunct_capacity_loud.
+/// CEP:SECURITY: the DNF-width guard.
+pub const kMaxCooperDisjuncts: u32 = 256;
 
 /// CEP:WHAT: Maximum clauses one RUP/RAT check step of the internal DRAT checker may scan (design 11.1 S43).
 /// CEP:WHY: A RAT check scans every clause containing the negated pivot; the named bound turns adversarial proof files into a loud CheckBudgetExceeded instead of unbounded scanning.
@@ -1824,4 +1856,7 @@ const _: () = {
     assert!(kMaxGroebnerReductionSteps >= 1);
     assert!(kMaxF4MatrixRows >= 1);
     assert!(kMaxF4MatrixColumns >= 1);
+    assert!(kMaxCooperCoefficients >= 1);
+    assert!(kMaxCooperCandidates >= 1);
+    assert!(kMaxCooperDisjuncts >= 1);
 };

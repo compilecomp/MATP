@@ -2,11 +2,11 @@
   "bench": "CEP-BENCH-0015",
   "name": "math_groebner_solve",
   "iterations": 500,
-  "cycles_median": 181201.852,
-  "cycles_min": 180360.976,
+  "cycles_median": 182136.012,
+  "cycles_min": 181584.54,
   "rustc": "1.99.0",
   "profile": "release",
   "target": "x86-64",
   "cycle_counter": "serialized-rdtsc",
-  "date_unix": 1796094919
+  "date_unix": 1796147223
 }

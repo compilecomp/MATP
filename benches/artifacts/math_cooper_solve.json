@@ -1,0 +1,12 @@
+{
+  "bench": "CEP-BENCH-0015",
+  "name": "math_cooper_solve",
+  "iterations": 500,
+  "cycles_median": 9180.276,
+  "cycles_min": 9137.032,
+  "rustc": "1.99.0",
+  "profile": "release",
+  "target": "x86-64",
+  "cycle_counter": "serialized-rdtsc",
+  "date_unix": 1796147224
+}

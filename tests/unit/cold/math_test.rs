@@ -1,5 +1,5 @@
 // CEP:FILE: tests/unit/cold/math_test.rs
-// CEP:WHAT: Unit tests for the cold/math engines (design 28.6, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), the simplex decision core with witness models and strict-phase refutations, the branch-and-bound integer engine with tightening and budget stops, the Groebner-basis engine's membership decisions with cofactor certificates (both arms, the replay paths, the zero-ideal edge), the F4 reduction-matrix engine's decisions with exact model-verified values, stats, and the cross-engine basis containment, and the checker's accept and reject paths - every MathError variant is exercised.
+// CEP:WHAT: Unit tests for the cold/math engines (design 28.6, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), the simplex decision core with witness models and strict-phase refutations, the branch-and-bound integer engine with tightening and budget stops, the Groebner-basis engine's membership decisions with cofactor certificates (both arms, the replay paths, the zero-ideal edge), the F4 reduction-matrix engine's decisions with exact model-verified values, stats, and the cross-engine basis containment, the Cooper quantifier-elimination engine's decisions with exact model-verified projections, stats, witness values, and refutation leaves, and the checker's accept and reject paths - every MathError variant is exercised.
 // CEP:WHY: Design 28.6 requires the engines' conclusions to be certificate-backed; the unit pins cover the exact failure vocabulary (Law 6) and the fixed-point identities the property families then generalize over random instances.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
@@ -12,6 +12,7 @@
 #![allow(non_upper_case_globals)]
 
 use mapt::cold::math::bnb::{self, BnbOutcome};
+use mapt::cold::math::cooper::{self, CooperOutcome};
 use mapt::cold::math::f4::{self, F4Outcome};
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
@@ -1484,4 +1485,295 @@ fn f4_zero_generators_edge() {
         }
         other => panic!("expected a non-membership decision, got {:?}", other),
     }
+}
+
+#[test]
+// CEP:WHAT: The Cooper engine decides a feasible quantified system exactly: over the mask (x0 quantified, x1 free) with the atoms x0 <= x1 + 1 and 0 <= x0, the outcome is Feasible with all four Ferrante-Rackoff candidates feasible - the four projections in delivery order with the first projection's atoms exactly ([0,0], -1) and ([0,-1], 0), the measured stats (4 candidates, 4 feasible, 8 substitutions, 4 final disjuncts), and the witness satisfying the original system.
+// CEP:WHY: The Feasible arm of design 28.6's QE discipline (Spec 22 section 9, Theorem 9.2): the exact projections and stats are cross-verified against an independent Python model of the same algorithm (exact rationals, the same candidate order, the same mini-Fourier-Motzkin feasibility), so the pin pins the elimination end to end.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, projection count or content, stats, or witness validity.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/cooper.rs (CEP:EVIDENCE cooper_decides_feasible_with_projections).
+// CEP:SECURITY: none.
+fn cooper_decides_feasible_with_projections() {
+    let vars = 2u32;
+    let a1 = atom(vars, &[1, -1], -1, false); // x0 <= x1 + 1
+    let a2 = atom(vars, &[-1, 0], 0, false); // 0 <= x0
+    let system = LinearSystem::new(vars, vec![a1, a2]).expect("system");
+    match cooper::cooper_solve(&system, &[true, false]).expect("solve") {
+        CooperOutcome::Feasible {
+            witness,
+            projections,
+            stats,
+        } => {
+            assert_eq!(projections.len(), 4);
+            let first = LinearSystem::new(
+                vars,
+                vec![
+                    atom(vars, &[0, 0], -1, false),
+                    atom(vars, &[0, -1], 0, false),
+                ],
+            )
+            .expect("system");
+            assert_eq!(projections[0], first);
+            for p in &projections {
+                for a in p.atoms() {
+                    assert!(a.coeffs[0].is_zero(), "a projection kept an x0 column");
+                }
+            }
+            assert_eq!(
+                stats,
+                cooper::CooperStats {
+                    eliminations: 1,
+                    candidates: 4,
+                    feasible_candidates: 4,
+                    substitutions: 8,
+                    disjuncts_final: 4,
+                }
+            );
+            for a in system.atoms() {
+                let mut value = a.constant;
+                for (c, v) in a.coeffs.iter().zip(witness.iter()) {
+                    value = value.add(&c.mul(v).expect("mul")).expect("add");
+                }
+                assert!(
+                    value.numerator() <= 0,
+                    "the witness violates an original atom"
+                );
+            }
+        }
+        other => panic!("expected a feasible decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Cooper engine refutes an infeasible quantified system exactly: over x0 <= x1 and x0 >= x1 + 2 every one of the four candidates is infeasible, the Refuted outcome carries exactly four refutation leaves, every leaf's Farkas certificate replays through the shared checker against its leaf system, and the stats show the exhaustive enumeration (4 candidates, 0 feasible, 0 final disjuncts).
+// CEP:WHY: The Refuted arm of design 28.6's QE discipline (Spec 22 section 9, Theorem 9.1's contrapositive): the per-candidate certificates are the replayable record of the exhaustive refutation, each independently checkable.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, leaf count, a failed certificate replay, or stats deviation.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/cooper.rs (CEP:EVIDENCE cooper_refutes_with_certificates).
+// CEP:SECURITY: none.
+fn cooper_refutes_with_certificates() {
+    let vars = 2u32;
+    let b1 = atom(vars, &[1, -1], 0, false); // x0 <= x1
+    let b2 = atom(vars, &[-1, 1], 2, false); // x0 >= x1 + 2
+    let system = LinearSystem::new(vars, vec![b1, b2]).expect("system");
+    match cooper::cooper_solve(&system, &[true, false]).expect("solve") {
+        CooperOutcome::Refuted { refutations, stats } => {
+            assert_eq!(refutations.len(), 4);
+            for (leaf, cert) in &refutations {
+                farkas::verify(leaf, cert).expect("verify");
+                for a in leaf.atoms() {
+                    assert!(a.coeffs[0].is_zero(), "a leaf kept an x0 column");
+                }
+            }
+            assert_eq!(
+                stats,
+                cooper::CooperStats {
+                    eliminations: 1,
+                    candidates: 4,
+                    feasible_candidates: 0,
+                    substitutions: 8,
+                    disjuncts_final: 0,
+                }
+            );
+        }
+        other => panic!("expected a refutation, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Cooper engine eliminates two quantified variables: over three variables with x0 and x1 quantified and four atoms, the run performs two elimination rounds through 38 candidate decisions (six then thirty-two, one infeasible in the first round) and delivers the 27-disjunct projection with the first projection's atoms exactly ([0,0,0], -3), ([0,0,0], -1), ([0,0,-1], -1), ([0,0,0], -1) and the full measured stats (38 candidates, 32 feasible, 152 substitutions, 27 final disjuncts), all cross-verified against the independent Python model's per-round counts.
+// CEP:WHY: The multi-variable elimination path (the DNF widening across rounds): the exact projection count and stats are cross-verified against the independent Python model, pinning the round composition and the deterministic candidate order end to end.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, projection count or content, or stats deviation.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/cooper.rs (CEP:EVIDENCE cooper_eliminates_two_variables).
+// CEP:SECURITY: none.
+fn cooper_eliminates_two_variables() {
+    let vars = 3u32;
+    let c1 = atom(vars, &[1, 1, -1], -3, false);
+    let c2 = atom(vars, &[-1, 0, 0], -1, false);
+    let c3 = atom(vars, &[0, -1, 0], -1, false);
+    let c4 = atom(vars, &[1, 1, -1], -1, false);
+    let system = LinearSystem::new(vars, vec![c1, c2, c3, c4]).expect("system");
+    match cooper::cooper_solve(&system, &[true, true, false]).expect("solve") {
+        CooperOutcome::Feasible {
+            witness,
+            projections,
+            stats,
+        } => {
+            assert_eq!(projections.len(), 27);
+            let first = LinearSystem::new(
+                vars,
+                vec![
+                    atom(vars, &[0, 0, 0], -3, false),
+                    atom(vars, &[0, 0, 0], -1, false),
+                    atom(vars, &[0, 0, -1], -1, false),
+                    atom(vars, &[0, 0, 0], -1, false),
+                ],
+            )
+            .expect("system");
+            assert_eq!(projections[0], first);
+            assert_eq!(
+                stats,
+                cooper::CooperStats {
+                    eliminations: 2,
+                    candidates: 38,
+                    feasible_candidates: 32,
+                    substitutions: 152,
+                    disjuncts_final: 27,
+                }
+            );
+            for a in system.atoms() {
+                let mut value = a.constant;
+                for (c, v) in a.coeffs.iter().zip(witness.iter()) {
+                    value = value.add(&c.mul(v).expect("mul")).expect("add");
+                }
+                assert!(
+                    value.numerator() <= 0,
+                    "the witness violates an original atom"
+                );
+            }
+        }
+        other => panic!("expected a feasible decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Cooper engine's witness comes from the midpoint candidate when the unit shifts cannot witness: over x0 >= 12/5, x0 <= 5/2, and x0 < 5/2 the shifts u - 1 and l + 1 are all infeasible and the surviving chain is the lower-upper midpoint 49/20, so the witness's quantified value is exactly 49/20 with two surviving projections.
+// CEP:WHY: The load-bearing candidate of Theorem 9.1 (the sliver case the pure shifts cannot cover): the exact witness value pins the midpoint enumeration and the completeness argument's live case, cross-verified against the independent Python model.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, witness value, projection count, or stats deviation.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/cooper.rs (CEP:EVIDENCE cooper_needs_the_midpoint_candidate) and Spec 22 Theorem 9.1.
+// CEP:SECURITY: none.
+fn cooper_needs_the_midpoint_candidate() {
+    let vars = 2u32;
+    let d1 = atom(vars, &[-10, 0], 24, false); // x0 >= 12/5
+    let d2 = atom(vars, &[10, 0], -25, false); // x0 <= 5/2
+    let d3 = atom(vars, &[10, 0], -25, true); // x0 < 5/2
+    let system = LinearSystem::new(vars, vec![d1, d2, d3]).expect("system");
+    match cooper::cooper_solve(&system, &[true, false]).expect("solve") {
+        CooperOutcome::Feasible {
+            witness,
+            projections,
+            stats,
+        } => {
+            assert_eq!(witness[0], Rational::new(49, 20).expect("rational"));
+            assert_eq!(projections.len(), 2);
+            assert_eq!(
+                stats,
+                cooper::CooperStats {
+                    eliminations: 1,
+                    candidates: 6,
+                    feasible_candidates: 2,
+                    substitutions: 18,
+                    disjuncts_final: 2,
+                }
+            );
+        }
+        other => panic!("expected a feasible decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Cooper engine's free-fragment passthrough: an all-false mask performs no eliminations - a feasible system returns the system itself as the single projection with a valid witness and zeroed counters, and an infeasible system returns the single refutation leaf whose certificate replays.
+// CEP:WHY: The degenerate end of the fragment (Spec 22 section 9): with nothing quantified the engine must not invent work - the projections are the input verbatim and the decision is the simplex core's own.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, projection identity, leaf count, or stats deviation.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/cooper.rs (CEP:EVIDENCE cooper_free_fragment_passthrough).
+// CEP:SECURITY: none.
+fn cooper_free_fragment_passthrough() {
+    let vars = 2u32;
+    let e1 = atom(vars, &[1, -1], -1, false); // x0 <= x1 + 1
+    let e2 = atom(vars, &[-1, 0], -2, false); // x0 >= 2
+    let system = LinearSystem::new(vars, vec![e1.clone(), e2.clone()]).expect("system");
+    match cooper::cooper_solve(&system, &[false, false]).expect("solve") {
+        CooperOutcome::Feasible {
+            witness,
+            projections,
+            stats,
+        } => {
+            assert_eq!(projections.len(), 1);
+            let same = LinearSystem::new(vars, vec![e1, e2]).expect("system");
+            assert_eq!(projections[0], same);
+            assert_eq!(
+                stats,
+                cooper::CooperStats {
+                    eliminations: 0,
+                    candidates: 0,
+                    feasible_candidates: 0,
+                    substitutions: 0,
+                    disjuncts_final: 1,
+                }
+            );
+            for a in system.atoms() {
+                let mut value = a.constant;
+                for (c, v) in a.coeffs.iter().zip(witness.iter()) {
+                    value = value.add(&c.mul(v).expect("mul")).expect("add");
+                }
+                assert!(value.numerator() <= 0);
+            }
+        }
+        other => panic!("expected a feasible decision, got {:?}", other),
+    }
+    let f1 = atom(vars, &[1, 0], -3, false); // x0 <= 3
+    let f2 = atom(vars, &[-1, 0], 5, false); // x0 >= 5
+    let bad = LinearSystem::new(vars, vec![f1, f2]).expect("system");
+    match cooper::cooper_solve(&bad, &[false, false]).expect("solve") {
+        CooperOutcome::Refuted { refutations, stats } => {
+            assert_eq!(refutations.len(), 1);
+            let (leaf, cert) = &refutations[0];
+            farkas::verify(leaf, cert).expect("verify");
+            assert_eq!(
+                stats,
+                cooper::CooperStats {
+                    eliminations: 0,
+                    candidates: 0,
+                    feasible_candidates: 0,
+                    substitutions: 0,
+                    disjuncts_final: 0,
+                }
+            );
+        }
+        other => panic!("expected a refutation, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The Cooper solve is deterministic: two solves over the two-variable elimination fixture return structurally identical outcomes (witness, projections, and stats included), and the injectable entry at production caps returns the same outcome.
+// CEP:WHY: The determinism contract (CEP&CC 38.10): the candidate order, the substitution arithmetic, and the simplex core's rules are fixed total orders over exact values, so a replay must be identical - a drifting witness or projection order is a defect the pin catches.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on any structural deviation between the runs.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/cooper.rs (CEP:EVIDENCE cooper_solve_is_deterministic) and its CEP:HPC-DETERMINISM note.
+// CEP:SECURITY: none.
+fn cooper_solve_is_deterministic() {
+    let vars = 3u32;
+    let c1 = atom(vars, &[1, 1, -1], -3, false);
+    let c2 = atom(vars, &[-1, 0, 0], -1, false);
+    let c3 = atom(vars, &[0, -1, 0], -1, false);
+    let c4 = atom(vars, &[1, 1, -1], -1, false);
+    let system = LinearSystem::new(vars, vec![c1, c2, c3, c4]).expect("system");
+    let first = cooper::cooper_solve(&system, &[true, true, false]).expect("solve");
+    let second = cooper::cooper_solve(&system, &[true, true, false]).expect("solve");
+    assert_eq!(first, second);
+    let injected = cooper::cooper_solve_with_budgets(
+        &system,
+        &[true, true, false],
+        mapt_config::limits::kMaxCooperCoefficients,
+        mapt_config::limits::kMaxCooperCandidates,
+        mapt_config::limits::kMaxCooperDisjuncts,
+    )
+    .expect("solve");
+    assert_eq!(first, injected);
 }

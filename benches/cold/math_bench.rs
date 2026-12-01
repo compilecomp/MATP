@@ -1,12 +1,12 @@
 // CEP:FILE: benches/cold/math_bench.rs
-// CEP:WHAT: Math-engine benchmarks (bench CEP-BENCH-0015): cycles per rational multiplication (gcd normalization included), cycles per ring normalization of a fixed duplicate-monomial presentation (the distribute-sort-cancel pipeline), cycles per Fourier-Motzkin decision of a fixed infeasible two-variable system (two rounds plus the certificate extraction and self-verification), cycles per Farkas-certificate verification over a fixed four-atom system, cycles per simplex decision of a fixed strictly-refutable system (the relaxed phase, the strict phase, and the certificate self-verification), cycles per branch-and-bound decision of a fixed integer-infeasible two-variable system (the branch tree with both leaves simplex-refuted), cycles per Groebner decision of a fixed membership case over xy - 1 and x^2 - 1 (phase A, the six-pair Buchberger loop with two additions, the target reduction, the cofactor conversion, and the expansion self-check), and cycles per F4 decision of the SAME membership case (phase A, the block loop's batch matrices with their echelon reductions and provenance tracking, the target reduction, and the expansion self-check) - the F4-versus-Buchberger comparison the reduction-matrix measurement discipline demands.
-// CEP:WHY: Design 28.6 (Spec 22) and CEP&CC Law 4: the rational multiply is the coefficient domain's unit cost, the normalization is the ring tactic's per-atom cost, the FM decision is the linear-arithmetic refutation surface, the certificate check is the trust decision every refutation pays (design 28.6: the certificate is replayed like any recorded step), the simplex decision is the polynomial-cost decision core with its witness and strict machinery, the branch-and-bound decision is the integer fragment's tree walk, the Groebner decision is the non-linear membership surface with its full certificate package, and the F4 decision measures the same surface through the batch-matrix mechanism so the two engines' costs are directly comparable on one fixture; one bench file covers the Phase 6 math engines' eight measured surfaces.
+// CEP:WHAT: Math-engine benchmarks (bench CEP-BENCH-0015): cycles per rational multiplication (gcd normalization included), cycles per ring normalization of a fixed duplicate-monomial presentation (the distribute-sort-cancel pipeline), cycles per Fourier-Motzkin decision of a fixed infeasible two-variable system (two rounds plus the certificate extraction and self-verification), cycles per Farkas-certificate verification over a fixed four-atom system, cycles per simplex decision of a fixed strictly-refutable system (the relaxed phase, the strict phase, and the certificate self-verification), cycles per branch-and-bound decision of a fixed integer-infeasible two-variable system (the branch tree with both leaves simplex-refuted), cycles per Groebner decision of a fixed membership case over xy - 1 and x^2 - 1 (phase A, the six-pair Buchberger loop with two additions, the target reduction, the cofactor conversion, and the expansion self-check), cycles per F4 decision of the SAME membership case (phase A, the block loop's batch matrices with their echelon reductions and provenance tracking, the target reduction, and the expansion self-check) - the F4-versus-Buchberger comparison the reduction-matrix measurement discipline demands - and cycles per Cooper quantifier-elimination decision of a fixed two-variable elimination (one elimination round over the four-candidate Ferrante-Rackoff set with the simplex core deciding each substituted system).
+// CEP:WHY: Design 28.6 (Spec 22) and CEP&CC Law 4: the rational multiply is the coefficient domain's unit cost, the normalization is the ring tactic's per-atom cost, the FM decision is the linear-arithmetic refutation surface, the certificate check is the trust decision every refutation pays (design 28.6: the certificate is replayed like any recorded step), the simplex decision is the polynomial-cost decision core with its witness and strict machinery, the branch-and-bound decision is the integer fragment's tree walk, the Groebner decision is the non-linear membership surface with its full certificate package, the F4 decision measures the same surface through the batch-matrix mechanism so the two engines' costs are directly comparable on one fixture, and the Cooper decision is the quantifier-elimination surface with its witness and projection deliverables; one bench file covers the Phase 6 math engines' nine measured surfaces.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: panics on harness or fixture failure (bench tooling may fail loudly).
 // CEP:ASSUMES: The cycle counter is accurate; measurements run single-threaded.
 // CEP:COST: offline; runtime cost irrelevant.
-// CEP:EVIDENCE: cited by cold/math/rational.rs (CEP:COST), cold/math/polynomial.rs (CEP:COST), cold/math/fourier_motzkin.rs (CEP:COST), cold/math/farkas.rs (CEP:COST), cold/math/simplex.rs (CEP:COST), cold/math/bnb.rs (CEP:COST), cold/math/groebner.rs (CEP:COST), and cold/math/f4.rs (CEP:COST); artifacts math_rational_mul.json, math_poly_normalize.json, math_fm_check.json, math_farkas_check.json, math_simplex_solve.json, math_bnb_solve.json, math_groebner_solve.json, math_f4_solve.json; baselines in scripts/bench_gate.py.
+// CEP:EVIDENCE: cited by cold/math/rational.rs (CEP:COST), cold/math/polynomial.rs (CEP:COST), cold/math/fourier_motzkin.rs (CEP:COST), cold/math/farkas.rs (CEP:COST), cold/math/simplex.rs (CEP:COST), cold/math/bnb.rs (CEP:COST), cold/math/groebner.rs (CEP:COST), cold/math/f4.rs (CEP:COST), and cold/math/cooper.rs (CEP:COST); artifacts math_rational_mul.json, math_poly_normalize.json, math_fm_check.json, math_farkas_check.json, math_simplex_solve.json, math_bnb_solve.json, math_groebner_solve.json, math_f4_solve.json, math_cooper_solve.json; baselines in scripts/bench_gate.py.
 // CEP:SECURITY: no untrusted input.
 
 #![allow(non_upper_case_globals)]
@@ -16,6 +16,7 @@ mod harness;
 
 use harness::{measure_cycles, write_artifact, Measurement};
 use mapt::cold::math::bnb;
+use mapt::cold::math::cooper::{self, CooperOutcome};
 use mapt::cold::math::f4::{self, F4Outcome};
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
@@ -337,6 +338,47 @@ fn main() {
         });
         println!(
             "math_f4_solve: median {:.2} cycles/op, min {:.2} cycles/op",
+            median, min
+        );
+    }
+
+    // Cooper decision: one quantified variable eliminated over the four-candidate
+    // small-model set - the quantifier-elimination surface.
+    {
+        let vars = 2u32;
+        let atom1 = mapt::cold::math::fourier_motzkin::LinearAtom {
+            coeffs: vec![
+                mapt::cold::math::rational::Rational::from_int(1).expect("c"),
+                mapt::cold::math::rational::Rational::from_int(-1).expect("c"),
+            ],
+            constant: mapt::cold::math::rational::Rational::from_int(-1).expect("k"),
+            strict: false,
+        };
+        let atom2 = mapt::cold::math::fourier_motzkin::LinearAtom {
+            coeffs: vec![
+                mapt::cold::math::rational::Rational::from_int(-1).expect("c"),
+                mapt::cold::math::rational::Rational::zero(),
+            ],
+            constant: mapt::cold::math::rational::Rational::zero(),
+            strict: false,
+        };
+        let system = mapt::cold::math::fourier_motzkin::LinearSystem::new(vars, vec![atom1, atom2])
+            .expect("system");
+        let (median, min) = measure_cycles(kIterations, |_| {
+            match cooper::cooper_solve(&system, &[true, false]) {
+                Ok(CooperOutcome::Feasible { .. }) => 1u64,
+                _ => 0,
+            }
+        });
+        write_artifact(&Measurement {
+            bench_id: "CEP-BENCH-0015",
+            name: "math_cooper_solve",
+            iterations: kIterations,
+            cycles_median: median,
+            cycles_min: min,
+        });
+        println!(
+            "math_cooper_solve: median {:.2} cycles/op, min {:.2} cycles/op",
             median, min
         );
     }

@@ -23,7 +23,7 @@ use super::MathError;
 /// CEP:COST: 16 bytes per atom.
 /// CEP:EVIDENCE: unit/cold/math_test.rs::farkas_accepts_valid_certificate.
 /// CEP:SECURITY: none.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FarkasCertificate {
     /// CEP:WHAT: The multiplier per input atom (dense, indexed like the system's atoms).
     /// CEP:WHY: The combination reads the vector positionally; the dense form makes the length contract checkable.
