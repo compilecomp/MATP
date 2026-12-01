@@ -1046,7 +1046,9 @@ pub const kMaxTheoryArity: u32 = 16;
 // kMaxBnbTightenRounds, and kMaxSimplexPivots belong to the delivered simplex
 // and branch-and-bound engines (CEP-1071, narrowed); kMaxGroebnerPairs,
 // kMaxGroebnerBasisSize, and kMaxGroebnerReductionSteps belong to the
-// delivered Groebner engine (CEP-1073, narrowed).
+// delivered Groebner engine (CEP-1073, narrowed); kMaxF4MatrixRows and
+// kMaxF4MatrixColumns belong to the delivered F4 reduction-matrix engine
+// (CEP-1073, narrowed again).
 
 /// CEP:WHAT: Maximum |numerator| and |denominator| of one exact rational (design 28.6 items 5, 6, 17, 18).
 /// CEP:WHY: The math engines compute over exact rationals held as coprime i64 pairs; bounding each component so the squared product plus the bounded atom-count multiplier stays inside i128 makes every intermediate a checked i128 computation whose escape past the bound is a loud MathError::RationalOverflow instead of wraparound unsoundness (CEP&CC 22.6).
@@ -1177,6 +1179,26 @@ pub const kMaxGroebnerBasisSize: u32 = 256;
 /// CEP:EVIDENCE: security/phase6_bounds_test.rs::groebner_reduction_budget_loud.
 /// CEP:SECURITY: denial-of-service bound on the reduction loop.
 pub const kMaxGroebnerReductionSteps: u32 = 4096;
+
+/// CEP:WHAT: Maximum number of rows of one F4 reduction matrix (design 28.6, ticket CEP-1073 narrowed again).
+/// CEP:WHY: The F4 block builds one dense matrix per selected pair block (the S-polynomial rows plus the symbolic-closure rows); the row count can explode over adversarial generator systems, and the named cap turns the explosion into a loud MathError::F4MatrixRowCapacity instead of unbounded memory and runtime (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the matrix build returns MathError::F4MatrixRowCapacity past the bound.
+/// CEP:ASSUMES: 512 rows cover the bounded non-linear workloads of Phase 6; injectable for tests; the row cap and the column cap bound the matrix size together (rows x columns coefficients).
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::f4_matrix_row_capacity_loud.
+/// CEP:SECURITY: memory and runtime bound on the F4 matrix build.
+pub const kMaxF4MatrixRows: u32 = 512;
+
+/// CEP:WHAT: Maximum number of columns of one F4 reduction matrix (design 28.6, ticket CEP-1073 narrowed again).
+/// CEP:WHY: The F4 matrix's columns are the symbolic closure's monomials; the closure can explode over adversarial generator systems, and the named cap turns the explosion into a loud MathError::F4MatrixColumnCapacity instead of unbounded memory and runtime (CEP&CC 22.6).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: the matrix build returns MathError::F4MatrixColumnCapacity past the bound.
+/// CEP:ASSUMES: 512 columns cover the bounded non-linear workloads of Phase 6; injectable for tests; every monomial of the closure must satisfy the polynomial degree bound first, so the cap is the anti-blowup guard on top of the fragment bounds.
+/// CEP:COST: compile-time constant.
+/// CEP:EVIDENCE: security/phase6_bounds_test.rs::f4_matrix_column_capacity_loud.
+/// CEP:SECURITY: memory and runtime bound on the F4 matrix build.
+pub const kMaxF4MatrixColumns: u32 = 512;
 
 /// CEP:WHAT: Maximum clauses one RUP/RAT check step of the internal DRAT checker may scan (design 11.1 S43).
 /// CEP:WHY: A RAT check scans every clause containing the negated pivot; the named bound turns adversarial proof files into a loud CheckBudgetExceeded instead of unbounded scanning.
@@ -1800,4 +1822,6 @@ const _: () = {
     assert!(kMaxGroebnerPairs >= 1);
     assert!(kMaxGroebnerBasisSize >= 1);
     assert!(kMaxGroebnerReductionSteps >= 1);
+    assert!(kMaxF4MatrixRows >= 1);
+    assert!(kMaxF4MatrixColumns >= 1);
 };

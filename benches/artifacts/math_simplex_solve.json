@@ -2,11 +2,11 @@
   "bench": "CEP-BENCH-0015",
   "name": "math_simplex_solve",
   "iterations": 500,
-  "cycles_median": 6568.812,
-  "cycles_min": 6410.112,
+  "cycles_median": 6424.22,
+  "cycles_min": 6384.396,
   "rustc": "1.99.0",
   "profile": "release",
   "target": "x86-64",
   "cycle_counter": "serialized-rdtsc",
-  "date_unix": 1796090590
+  "date_unix": 1796094919
 }

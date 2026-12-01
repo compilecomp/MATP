@@ -115,8 +115,23 @@ CEP_BASELINES = {
     # 5xy + y - x - 5 against the generators xy - 1 and x^2 - 1: phase A's
     # two inter-reductions, the six-pair Buchberger loop with the two
     # additions y - x and 1 - y^2, the target reduction to zero, the
-    # cofactor conversion, and the expansion self-check).
-    "math_groebner_solve": 109395.14,
+    # cofactor conversion, and the expansion self-check). Re-baselined
+    # 2026-12-01 from 109395.14 to the measured 181201.85: the S-pair
+    # criterion self-check (CEP-1073 narrowed again) now verifies the
+    # delivered basis's Groebner property in-engine before any outcome
+    # leaves - six more S-polynomial reductions on this fixture, an honest,
+    # measured cost of the soundness guarantee.
+    "math_groebner_solve": 181201.85,
+    # CEP:NOTE: Phase 6d (CEP-1073 narrowed again) addition recorded
+    # 2026-12-01: math_f4_solve (the SAME membership case through the F4
+    # batch engine: phase A's two inter-reductions, the block loop's five
+    # matrices with their echelon reductions and provenance tracking, the
+    # target reduction, and the expansion self-check). At this fixture's
+    # toy scale (4x4 matrices) the batch machinery costs ~1.6x the
+    # Buchberger engine - the measured fact the reduction-matrix
+    # discipline exists to surface; F4's advantage is expected on dense
+    # large-degree systems, not here.
+    "math_f4_solve": 292309.98,
 }
 
 

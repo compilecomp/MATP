@@ -1,9 +1,9 @@
 // CEP:FILE: cold/math/groebner.rs
-// CEP:WHAT: The Groebner-basis engine of the cold crate (design 28.6, ticket CEP-1073 narrowed, Spec 22 section 8): Buchberger's algorithm over the delivered polynomial normalizer's canonical graded-lex form (cold/math/polynomial.rs) deciding ideal membership, with the full certificate package - every basis element witnessed into the ideal by its cofactor expansion, the generators' reduction to zero modulo the basis, the S-pair criterion replay proving the basis is a Groebner basis, and the membership cofactors whose expansion the checker recomputes from the certificate alone.
-// CEP:WHY: Design 28.6 requires the non-linear polynomial engines to decide membership with checkable certificates and named bounds: the canonical form fixes the monomial order (the graded-lex order of the normalizer, leading term = the canonical vector's last term), Buchberger's loop completes the basis until every S-pair reduces to zero, and both outcomes carry a replayable witness - Member carries the cofactor vector h with target = sum h_i f_i (expanded and compared before the outcome leaves; a mismatch is the loud WitnessInvalid), NotMember carries the nonzero normal form whose non-membership is a theorem of the verified basis (the checker replays the basis's three-part verification and the target's reduction). F4/F5 and the other design 28.6 engines remain ticketed (CEP-1073, narrowed).
+// CEP:WHAT: The Groebner-basis engine of the cold crate (design 28.6, ticket CEP-1073 narrowed, Spec 22 section 8): Buchberger's algorithm over the delivered polynomial normalizer's canonical graded-lex form (cold/math/polynomial.rs) deciding ideal membership, with the full certificate package - every basis element witnessed into the ideal by its cofactor expansion, the generators' reduction to zero modulo the basis, the S-pair criterion replay proving the basis is a Groebner basis, and the membership cofactors whose expansion the checker recomputes from the certificate alone; this file also hosts the shared engine core both drivers use (the deterministic reduction, phase A's inter-reduction, the S-polynomial construction, the cofactor conversion, and the criterion self-check) and the F4 engine (cold/math/f4.rs) builds on it.
+// CEP:WHY: Design 28.6 requires the non-linear polynomial engines to decide membership with checkable certificates and named bounds: the canonical form fixes the monomial order (the graded-lex order of the normalizer, leading term = the canonical vector's last term), Buchberger's loop completes the basis until every S-pair reduces to zero, the criterion self-check verifies the Groebner property in-engine before any outcome leaves, and both outcomes carry a replayable witness - Member carries the cofactor vector h with target = sum h_i f_i (expanded and compared before the outcome leaves; a mismatch is the loud WitnessInvalid), NotMember carries the nonzero normal form whose non-membership is a theorem of the verified basis (the checker replays the basis's three-part verification and the target's reduction). F5 and the other design 28.6 engines remain ticketed (CEP-1073, narrowed).
 // CEP:CLASS: CEP-1
-// CEP:STATUS: complete (Buchberger; F4/F5 stays ticketed under CEP-1073)
-// CEP:FAILURE: MathError::GroebnerPairBudget past kMaxGroebnerPairs, GroebnerBasisCapacity past kMaxGroebnerBasisSize, GroebnerReductionBudget past kMaxGroebnerReductionSteps per reduction run; PolyDegreeExceeded when an S-polynomial's lcm escapes the degree bound; PolyTermCapacity, RationalOverflow and PolyShapeUnsupported through the polynomial layer; CertificateShape on a malformed certificate; WitnessInvalid on a failed self-check; no panic path exists on bounded input.
+// CEP:STATUS: complete (Buchberger; F4 delivered in cold/math/f4.rs; F5 stays ticketed under CEP-1073)
+// CEP:FAILURE: MathError::GroebnerPairBudget past kMaxGroebnerPairs, GroebnerBasisCapacity past kMaxGroebnerBasisSize, GroebnerReductionBudget past kMaxGroebnerReductionSteps per reduction run, GroebnerCriterionBreach on a failed criterion self-check; PolyDegreeExceeded when an S-polynomial's lcm escapes the degree bound; PolyTermCapacity, RationalOverflow and PolyShapeUnsupported through the polynomial layer; CertificateShape on a malformed certificate; WitnessInvalid on a failed self-check; no panic path exists on bounded input.
 // CEP:ASSUMES: variable counts are below kMaxPolynomialVars; monomial total degrees below kMaxPolynomialDegree; nonzero-term counts below kMaxPolynomialTerms; the coefficient domain satisfies the Rational canonical-form invariant; every basis element is nonzero (zero generators are dropped at the door with all-zero cofactors).
 // CEP:COST: one reduction step is one basis scan plus one scaled subtraction (O(B x T log T) over the basis size B and the term bound T); one build is phase A (one inter-reduction per generator) plus the pair loop (kMaxGroebnerPairs S-polynomial reductions); one verification is the basis-size x generator-count expansions plus the S-pair criterion replay; measured as bench CEP-BENCH-0015's math_groebner_solve.
 // CEP:EVIDENCE: unit/cold/math_test.rs::{groebner_decides_ideal_membership, groebner_refutes_nonmembership, groebner_pair_loop_adds_basis_elements, groebner_certificate_replay_paths, groebner_zero_generators_edge, groebner_solve_is_deterministic}; property/math_property_test.rs::groebner_verdicts_replay_through_certificates; security/phase6_bounds_test.rs::{groebner_pair_budget_loud, groebner_basis_capacity_loud, groebner_reduction_budget_loud}.
@@ -123,7 +123,7 @@ pub enum GroebnerOutcome {
 // CEP:COST: one row scan (short-circuiting).
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_decides_ideal_membership.
 // CEP:SECURITY: none.
-fn monomial_divides(d: &Monomial, m: &Monomial) -> bool {
+pub(crate) fn monomial_divides(d: &Monomial, m: &Monomial) -> bool {
     debug_assert_eq!(d.degrees().len(), m.degrees().len());
     d.degrees()
         .iter()
@@ -139,7 +139,7 @@ fn monomial_divides(d: &Monomial, m: &Monomial) -> bool {
 // CEP:COST: one row scan plus one validation.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_pair_loop_adds_basis_elements.
 // CEP:SECURITY: the degree bound is the blowup guard.
-fn monomial_lcm(a: &Monomial, b: &Monomial) -> Result<Monomial, MathError> {
+pub(crate) fn monomial_lcm(a: &Monomial, b: &Monomial) -> Result<Monomial, MathError> {
     let mut degrees = Vec::with_capacity(a.degrees().len());
     for (x, y) in a.degrees().iter().zip(b.degrees().iter()) {
         degrees.push(*x.max(y));
@@ -155,7 +155,7 @@ fn monomial_lcm(a: &Monomial, b: &Monomial) -> Result<Monomial, MathError> {
 // CEP:COST: one row scan.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_decides_ideal_membership.
 // CEP:SECURITY: none.
-fn monomial_divide(a: &Monomial, b: &Monomial) -> Result<Monomial, MathError> {
+pub(crate) fn monomial_divide(a: &Monomial, b: &Monomial) -> Result<Monomial, MathError> {
     let mut degrees = Vec::with_capacity(a.degrees().len());
     for (x, y) in a.degrees().iter().zip(b.degrees().iter()) {
         if y > x {
@@ -174,7 +174,11 @@ fn monomial_divide(a: &Monomial, b: &Monomial) -> Result<Monomial, MathError> {
 // CEP:COST: constant.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_decides_ideal_membership.
 // CEP:SECURITY: none.
-fn single_term(vars: u32, monomial: &Monomial, coeff: &Rational) -> Result<Polynomial, MathError> {
+pub(crate) fn single_term(
+    vars: u32,
+    monomial: &Monomial,
+    coeff: &Rational,
+) -> Result<Polynomial, MathError> {
     Polynomial::from_terms(
         vars,
         vec![Term {
@@ -192,7 +196,7 @@ fn single_term(vars: u32, monomial: &Monomial, coeff: &Rational) -> Result<Polyn
 // CEP:COST: O(T) monomial products plus the canonical sort.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_pair_loop_adds_basis_elements.
 // CEP:SECURITY: the degree and term bounds are the blowup guards.
-fn scale_by_monomial(
+pub(crate) fn scale_by_monomial(
     vars: u32,
     poly: &Polynomial,
     t: &Monomial,
@@ -220,7 +224,7 @@ fn scale_by_monomial(
 // CEP:COST: a reference.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_pair_loop_adds_basis_elements.
 // CEP:SECURITY: none.
-fn leading(poly: &Polynomial) -> Option<&Term> {
+pub(crate) fn leading(poly: &Polynomial) -> Option<&Term> {
     poly.terms().last()
 }
 
@@ -232,7 +236,7 @@ fn leading(poly: &Polynomial) -> Option<&Term> {
 // CEP:COST: O(steps x B) leading-monomial divisibility tests plus one scaled subtraction per step.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_decides_ideal_membership; security/phase6_bounds_test.rs::groebner_reduction_budget_loud.
 // CEP:SECURITY: the step budget is the denial-of-service guard on adversarial reduction chains.
-fn reduce(
+pub(crate) fn reduce(
     poly: &Polynomial,
     basis: &[Polynomial],
     step_budget: u32,
@@ -286,7 +290,7 @@ fn reduce(
 // CEP:COST: one product and one addition per generator.
 // CEP:EVIDENCE: property/math_property_test.rs::groebner_verdicts_replay_through_certificates.
 // CEP:SECURITY: the bounds apply to untrusted cofactor vectors.
-fn expand_combination(
+pub(crate) fn expand_combination(
     vars: u32,
     cofactors: &[Polynomial],
     generators: &[Polynomial],
@@ -306,7 +310,7 @@ fn expand_combination(
 // CEP:COST: one product and one addition per (basis element, generator) pair.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_decides_ideal_membership.
 // CEP:SECURITY: none.
-fn convert_cofactors(
+pub(crate) fn convert_cofactors(
     vars: u32,
     h: &[Polynomial],
     basis_gen_cofactors: &[Vec<Polynomial>],
@@ -330,7 +334,7 @@ fn convert_cofactors(
 // CEP:COST: two monomial quotients plus two scaled polynomials and one subtraction.
 // CEP:EVIDENCE: unit/cold/math_test.rs::groebner_pair_loop_adds_basis_elements.
 // CEP:SECURITY: the bounds apply.
-fn s_polynomial(
+pub(crate) fn s_polynomial(
     f: &Polynomial,
     g: &Polynomial,
 ) -> Result<(Polynomial, Monomial, Monomial), MathError> {
@@ -349,26 +353,22 @@ fn s_polynomial(
     Ok((left.sub(&right)?, a, b))
 }
 
-// CEP:WHAT: The Buchberger driver: phase A inter-reduces the input generators in input order (each addition carries its containment cofactors, self-checked by expansion), then the FIFO pair loop processes every pair exactly once, adding each surviving S-polynomial reduction with its cofactors until every pair reduces to zero.
-// CEP:WHY: The classical algorithm over the delivered canonical form: the final basis spans the presented ideal (every dropped generator and every pair reduction was witnessed into it), and every S-pair of the final basis reduced to zero, which is Buchberger's criterion - the basis is a Groebner basis (Theorem 8.2). The budgets bound the loop loudly (kMaxGroebnerPairs, kMaxGroebnerBasisSize) per run.
-// CEP:STATUS: complete
-// CEP:FAILURE: MathError::GroebnerPairBudget past the pair budget; GroebnerBasisCapacity past the basis cap; GroebnerReductionBudget per reduction; the polynomial bound family; WitnessInvalid on a failed cofactor self-check (the loud internal-invariant breach).
-// CEP:ASSUMES: the generators share one variable space equal to vars (the caller validates; a mismatch surfaces as PolyShapeUnsupported).
-// CEP:COST: phase A's inter-reductions plus at most pair_budget S-polynomial reductions plus one expansion self-check per addition.
-// CEP:EVIDENCE: unit/cold/math_test.rs::{groebner_pair_loop_adds_basis_elements, groebner_zero_generators_edge}; security/phase6_bounds_test.rs::{groebner_pair_budget_loud, groebner_basis_capacity_loud}.
-// CEP:SECURITY: the pair and basis budgets are the denial-of-service guards on adversarial generator systems.
-fn build_basis(
+/// CEP:WHAT: Phase A of both Groebner drivers: inter-reduces the input generators in input order, each addition carrying its containment cofactor vector (self-checked by expansion) - shared by the Buchberger engine and the F4 engine.
+/// CEP:WHY: Every generator is either witnessed into the span so far (dropped, its cofactor vector implied by the basis's own witnesses) or added in reduced form; zero generators are the zero polynomial's members and add nothing; one extraction keeps the two drivers' opening spans identical (the F4 verdict-agreement oracle's foundation).
+/// CEP:STATUS: complete
+/// CEP:FAILURE: MathError::GroebnerBasisCapacity past the basis cap; GroebnerReductionBudget per inter-reduction; the polynomial bound family; WitnessInvalid on a failed cofactor self-check.
+/// CEP:ASSUMES: the generators share one variable space equal to vars.
+/// CEP:COST: one inter-reduction per nonzero generator plus one expansion self-check per addition.
+/// CEP:EVIDENCE: unit/cold/math_test.rs::{groebner_decides_ideal_membership, groebner_zero_generators_edge}; property/math_property_test.rs::f4_verdicts_agree_with_buchberger_engine.
+/// CEP:SECURITY: the basis cap is the growth guard.
+pub(crate) fn phase_a_basis(
     vars: u32,
     generators: &[Polynomial],
-    pair_budget: u32,
     basis_cap: u32,
     reduction_budget: u32,
-) -> Result<GroebnerBasis, MathError> {
+) -> Result<(Vec<Polynomial>, Vec<Vec<Polynomial>>), MathError> {
     let mut elements: Vec<Polynomial> = Vec::new();
     let mut gen_cofactors: Vec<Vec<Polynomial>> = Vec::new();
-
-    // CEP:WHAT: Phase A: inter-reduce each nonzero input generator against the current basis.
-    // CEP:WHY: Every generator is either witnessed into the span so far (dropped, its cofactor vector implied by the basis's own witnesses) or added in reduced form; zero generators are the zero polynomial's members and add nothing.
     for (t, f) in generators.iter().enumerate() {
         if f.is_zero() {
             continue;
@@ -397,9 +397,51 @@ fn build_basis(
         elements.push(r);
         gen_cofactors.push(cofactors);
     }
+    Ok((elements, gen_cofactors))
+}
+
+/// CEP:WHAT: The S-pair criterion self-check: every S-polynomial of the delivered basis reduces to zero modulo the full basis, recomputed in-engine before any outcome leaves.
+/// CEP:WHY: The engine-side guarantee of Theorem 8.2's hypothesis: no basis leaves either driver without its Groebner property verified by the same computation the checker's part-3 replay recomputes - a breach is the loud GroebnerCriterionBreach, never a delivered non-membership claim resting on an unverified basis.
+/// CEP:STATUS: complete
+/// CEP:FAILURE: MathError::GroebnerCriterionBreach when any S-pair fails to reduce to zero (the internal-invariant breach); GroebnerReductionBudget per pair reduction; the polynomial bound family.
+/// CEP:ASSUMES: the elements share one variable space and are pairwise distinct nonzero polynomials.
+/// CEP:COST: one S-polynomial and one reduction per basis pair (quadratic in the basis size, bounded by the named budgets).
+/// CEP:EVIDENCE: unit/cold/math_test.rs::{groebner_refutes_nonmembership, f4_decides_membership_exactly}; property/math_property_test.rs::{groebner_verdicts_replay_through_certificates, f4_verdicts_agree_with_buchberger_engine}.
+/// CEP:SECURITY: the reduction budget bounds the check loudly.
+pub(crate) fn verify_basis_criterion(vars: u32, elements: &[Polynomial]) -> Result<(), MathError> {
+    let _ = vars;
+    for i in 0..elements.len() {
+        for j in (i + 1)..elements.len() {
+            let (s, _, _) = s_polynomial(&elements[i], &elements[j])?;
+            let (r, _) = reduce(&s, elements, kMaxGroebnerReductionSteps)?;
+            if !r.is_zero() {
+                return Err(MathError::GroebnerCriterionBreach);
+            }
+        }
+    }
+    Ok(())
+}
+
+// CEP:WHAT: The Buchberger driver: phase A inter-reduces the input generators in input order (each addition carries its containment cofactors, self-checked by expansion), then the FIFO pair loop processes every pair exactly once, adding each surviving S-polynomial reduction with its cofactors until every pair reduces to zero; the delivered basis passes the S-pair criterion self-check before it leaves.
+// CEP:WHY: The classical algorithm over the delivered canonical form: the final basis spans the presented ideal (every dropped generator and every pair reduction was witnessed into it), and the criterion self-check verifies the Groebner property in-engine (Theorem 8.2) - the budgets bound the loop loudly (kMaxGroebnerPairs, kMaxGroebnerBasisSize) per run.
+// CEP:STATUS: complete
+// CEP:FAILURE: MathError::GroebnerPairBudget past the pair budget; GroebnerBasisCapacity past the basis cap; GroebnerReductionBudget per reduction; GroebnerCriterionBreach on a failed criterion self-check; the polynomial bound family; WitnessInvalid on a failed cofactor self-check (the loud internal-invariant breach).
+// CEP:ASSUMES: the generators share one variable space equal to vars (the caller validates; a mismatch surfaces as PolyShapeUnsupported).
+// CEP:COST: phase A's inter-reductions plus at most pair_budget S-polynomial reductions plus one expansion self-check per addition plus the criterion self-check over the final pairs.
+// CEP:EVIDENCE: unit/cold/math_test.rs::{groebner_pair_loop_adds_basis_elements, groebner_zero_generators_edge}; security/phase6_bounds_test.rs::{groebner_pair_budget_loud, groebner_basis_capacity_loud}.
+// CEP:SECURITY: the pair and basis budgets are the denial-of-service guards on adversarial generator systems.
+fn build_basis(
+    vars: u32,
+    generators: &[Polynomial],
+    pair_budget: u32,
+    basis_cap: u32,
+    reduction_budget: u32,
+) -> Result<GroebnerBasis, MathError> {
+    let (mut elements, mut gen_cofactors) =
+        phase_a_basis(vars, generators, basis_cap, reduction_budget)?;
 
     // CEP:WHAT: The FIFO pair queue: every pair of the current basis, then every pair each addition creates.
-    // CEP:WHY: Each pair of the final basis is enqueued exactly once (when its larger index was added), so the loop's exit means every S-pair reduced to zero - the criterion replay's engine-side counterpart.
+    // CEP:WHY: Each pair of the final basis is enqueued exactly once (when its larger index was added), so the loop's exit means every pair was processed; the criterion self-check then verifies the Groebner property in-engine.
     let mut queue: std::collections::VecDeque<(usize, usize)> = std::collections::VecDeque::new();
     for i in 0..elements.len() {
         for j in (i + 1)..elements.len() {
@@ -440,6 +482,7 @@ fn build_basis(
             queue.push_back((k, new_index));
         }
     }
+    verify_basis_criterion(vars, &elements)?;
     Ok(GroebnerBasis {
         elements,
         generator_cofactors: gen_cofactors,
@@ -597,4 +640,17 @@ pub fn verify_nonmembership(
         return Ok(false);
     }
     Ok(!claimed.is_zero())
+}
+
+/// CEP:WHAT: The public reduction replay: the deterministic normal form of one polynomial modulo a delivered basis's elements (the first-divisor scan in delivery order, the named reduction budget per run).
+/// CEP:WHY: The reduction primitive behind Theorem 8.1 made available to the cross-engine evidence (two engines' bases of the same ideal reduce one another's elements to zero) and to future consumers of the delivered bases; the same primitive the checkers' replays run, so the replay's determinism contract applies unchanged.
+/// CEP:STATUS: complete
+/// CEP:FAILURE: MathError::GroebnerReductionBudget past kMaxGroebnerReductionSteps; PolyShapeUnsupported on a variable-space mismatch between the polynomial and any basis element; the polynomial bound family per step.
+/// CEP:ASSUMES: every basis element is nonzero and shares the polynomial's variable space.
+/// CEP:COST: O(steps x B) leading-monomial divisibility tests plus one scaled subtraction per step.
+/// CEP:EVIDENCE: unit/cold/math_test.rs::f4_basis_matches_buchberger_ideal.
+/// CEP:SECURITY: the step budget is the denial-of-service guard.
+pub fn reduce_against(poly: &Polynomial, basis: &GroebnerBasis) -> Result<Polynomial, MathError> {
+    let (r, _) = reduce(poly, &basis.elements, kMaxGroebnerReductionSteps)?;
+    Ok(r)
 }

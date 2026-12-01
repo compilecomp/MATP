@@ -1,5 +1,5 @@
 // CEP:FILE: tests/security/phase6_bounds_test.rs
-// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, the simplex pivot budget, the branch-and-bound node budget, the Groebner pair budget, basis capacity, and reduction budget, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
+// CEP:WHAT: Security-bound tests of the Phase 6 math engines (design 28.6, Spec 22): the rational component bound, the polynomial variable/degree/term bounds, the linear-system atom capacity, the Fourier-Motzkin derived-row cap and round budget, the simplex pivot budget, the branch-and-bound node budget, the Groebner pair budget, basis capacity, and reduction budget, the F4 pair budget and matrix row/column capacities, and the certificate's structural rejections - the denial-of-service and arithmetic-overflow guards of the math layer.
 // CEP:WHY: CEP&CC 34.3 and design 20.2: every Phase 6 bound must be exercised on the production code path; the term and derived-row caps are denial-of-service guards (unbounded polynomial blowup or pair explosion would hang the run), and the rational component bound is the Severity 0 arithmetic-overflow guard.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
@@ -12,6 +12,7 @@
 #![allow(non_upper_case_globals)]
 
 use mapt::cold::math::bnb;
+use mapt::cold::math::f4;
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{LinearAtom, LinearSystem};
 use mapt::cold::math::groebner;
@@ -20,9 +21,10 @@ use mapt::cold::math::rational::Rational;
 use mapt::cold::math::simplex;
 use mapt::cold::math::MathError;
 use mapt_config::limits::{
-    kMaxBnbNodes, kMaxFmDerivedRows, kMaxFmRounds, kMaxGroebnerBasisSize, kMaxGroebnerPairs,
-    kMaxGroebnerReductionSteps, kMaxLinearAtoms, kMaxPolynomialDegree, kMaxPolynomialTerms,
-    kMaxPolynomialVars, kMaxRationalComponent, kMaxSimplexPivots,
+    kMaxBnbNodes, kMaxF4MatrixColumns, kMaxF4MatrixRows, kMaxFmDerivedRows, kMaxFmRounds,
+    kMaxGroebnerBasisSize, kMaxGroebnerPairs, kMaxGroebnerReductionSteps, kMaxLinearAtoms,
+    kMaxPolynomialDegree, kMaxPolynomialTerms, kMaxPolynomialVars, kMaxRationalComponent,
+    kMaxSimplexPivots,
 };
 
 // CEP:WHAT: Builds a rational or fails the test.
@@ -518,4 +520,107 @@ fn groebner_reduction_budget_loud() {
     // CEP:NOTE: the production entry (full budget) decides the same system.
     assert!(groebner::solve(vars, &[f1, f2], &target).is_ok());
     let _ = kMaxGroebnerReductionSteps;
+}
+
+#[test]
+// CEP:WHAT: The F4 pair budget fires loudly at a tiny injected budget on the production f4_solve path (the injectable-for-tests entry delegates with the named constant in production).
+// CEP:WHY: Design 20.2: the pair budget is the shared denial-of-service guard for adversarial generator systems whose block count explodes; the stop must be the named error, never a hang or a pretended decision.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the budget is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxGroebnerPairs) and cold/math/f4.rs (f4_solve_with_budgets).
+// CEP:SECURITY: the budget is enforced on the production path.
+fn f4_pair_budget_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: x - y and y - 1 form a complete phase-A basis; the first block's
+    // pair pop exceeds a zero budget.
+    let f1 = gpoly(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = gpoly(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = gpoly(vars, &[(1, vec![1, 0])]); // x
+    expect_err(
+        f4::f4_solve_with_budgets(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &target,
+            0,
+            kMaxGroebnerBasisSize,
+            kMaxGroebnerReductionSteps,
+            kMaxF4MatrixRows,
+            kMaxF4MatrixColumns,
+        ),
+        MathError::GroebnerPairBudget,
+    );
+    // CEP:NOTE: the production entry (full budget) decides the same system.
+    assert!(f4::f4_solve(vars, &[f1, f2], &target).is_ok());
+    let _ = kMaxGroebnerPairs;
+}
+
+#[test]
+// CEP:WHAT: The F4 matrix row capacity fires loudly at a tiny injected cap on the production f4_solve path (the first block's S-polynomial row plus its closure rows exceed a cap of two).
+// CEP:WHY: Design 20.2: the row cap bounds the reduction matrix's height; the stop must be the named error, never unbounded matrix growth.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the cap is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxF4MatrixRows) and cold/math/f4.rs (f4_solve_with_budgets).
+// CEP:SECURITY: the cap is enforced on the production path.
+fn f4_matrix_row_capacity_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: the block over x - y and y - 1 builds a four-row matrix (the
+    // S-polynomial row x - y^2 plus the closure rows y^2 - y, x - y, y - 1), so a
+    // cap of two fires mid-closure.
+    let f1 = gpoly(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = gpoly(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = gpoly(vars, &[(1, vec![1, 0])]); // x
+    expect_err(
+        f4::f4_solve_with_budgets(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &target,
+            kMaxGroebnerPairs,
+            kMaxGroebnerBasisSize,
+            kMaxGroebnerReductionSteps,
+            2,
+            kMaxF4MatrixColumns,
+        ),
+        MathError::F4MatrixRowCapacity,
+    );
+    // CEP:NOTE: the production entry (full cap) decides the same system.
+    assert!(f4::f4_solve(vars, &[f1, f2], &target).is_ok());
+    let _ = kMaxF4MatrixRows;
+}
+
+#[test]
+// CEP:WHAT: The F4 matrix column capacity fires loudly at a tiny injected cap on the production f4_solve path (the first block's symbolic closure grows to three monomials past a cap of two).
+// CEP:WHY: Design 20.2: the column cap bounds the symbolic closure's breadth; the stop must be the named error, never an unbounded closure.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics if the cap is not enforced or the kind deviates.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs config/limits.rs (kMaxF4MatrixColumns) and cold/math/f4.rs (f4_solve_with_budgets).
+// CEP:SECURITY: the cap is enforced on the production path.
+fn f4_matrix_column_capacity_loud() {
+    let vars = 2u32;
+    // CEP:NOTE: the block over x - y and y - 1 needs the columns {x, y, y^2} (the
+    // S-polynomial's monomials plus the closure rows' y), so a cap of two fires.
+    let f1 = gpoly(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = gpoly(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = gpoly(vars, &[(1, vec![1, 0])]); // x
+    expect_err(
+        f4::f4_solve_with_budgets(
+            vars,
+            &[f1.clone(), f2.clone()],
+            &target,
+            kMaxGroebnerPairs,
+            kMaxGroebnerBasisSize,
+            kMaxGroebnerReductionSteps,
+            kMaxF4MatrixRows,
+            2,
+        ),
+        MathError::F4MatrixColumnCapacity,
+    );
+    // CEP:NOTE: the production entry (full cap) decides the same system.
+    assert!(f4::f4_solve(vars, &[f1, f2], &target).is_ok());
+    let _ = kMaxF4MatrixColumns;
 }

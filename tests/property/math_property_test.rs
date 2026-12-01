@@ -1,12 +1,12 @@
 // CEP:FILE: tests/property/math_property_test.rs
-// CEP:WHAT: Property tests for the cold/math engines (design 28.6, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, the Farkas certificates of every refutation re-verified test-side, the simplex verdicts cross-checked against the Fourier-Motzkin oracle with witness replays, the branch-and-bound verdicts cross-checked against an integer enumeration oracle with integral witness replays, and the Groebner membership verdicts replayed through the cofactor-expansion oracle.
+// CEP:WHAT: Property tests for the cold/math engines (design 28.6, Spec 22): random rational arithmetic checked against an independent i128 reference, random polynomial normalizations checked against a naive recursive expansion oracle, random bounded linear systems checked against a vertex-enumeration feasibility oracle, the Farkas certificates of every refutation re-verified test-side, the simplex verdicts cross-checked against the Fourier-Motzkin oracle with witness replays, the branch-and-bound verdicts cross-checked against an integer enumeration oracle with integral witness replays, the Groebner membership verdicts replayed through the cofactor-expansion oracle, and the F4 batch engine's verdicts cross-checked against the delivered Buchberger engine with every certificate replaying through the shared checkers.
 // CEP:WHY: The unit pins fix the fixed points; the property families generalize the engines' verdicts over random instances against independently implemented oracles (no shared code with the engines: the test-side Frac type, the expansion map, and the Cramer-rule vertex solver are written from the definitions).
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
 // CEP:FAILURE: test fails when an engine verdict disagrees with its oracle.
 // CEP:ASSUMES: fixed seeds only (48 per family); the generated instances stay inside the engines' named bounds so a bound stop is a test defect, not an engine one.
 // CEP:COST: offline; seconds.
-// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/simplex.rs, cold/math/bnb.rs, and cold/math/groebner.rs.
+// CEP:EVIDENCE: this file is the evidence cited by cold/math/rational.rs, cold/math/polynomial.rs, cold/math/fourier_motzkin.rs, cold/math/simplex.rs, cold/math/bnb.rs, cold/math/groebner.rs, and cold/math/f4.rs.
 // CEP:SECURITY: the generated instances are bounded by construction.
 
 #![allow(non_upper_case_globals)]
@@ -14,6 +14,7 @@
 use core::cmp::Ordering;
 
 use mapt::cold::math::bnb::{self, BnbOutcome};
+use mapt::cold::math::f4::{self, F4Outcome};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
 use mapt::cold::math::groebner::{self, GroebnerOutcome};
 use mapt::cold::math::polynomial::{normalize_ring, Monomial, Polynomial, RingAtom, Term};
@@ -1147,6 +1148,144 @@ fn groebner_verdicts_replay_through_certificates() {
                         seed
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+// CEP:WHAT: The F4 batch engine's verdicts agree with the delivered Buchberger engine (48 seeds x 4 instances over the same random generator systems and targets): constructed ideal members come out Member from both engines, random targets decide identically, every F4 Member certificate replays (the naive slotwise-fraction expansion of the returned cofactors equals the target map; the shared checker accepts), every NotMember claim is nonzero and passes the shared four-part basis verification, and the delivered bases carry at least one matrix when the phase-A basis holds a pair.
+// CEP:WHY: The strongest cross-check available for the F4 engine: two independently structured algorithms (Buchberger's pair-at-a-time loop and Faugere's batch matrices) over the same deterministic core must decide every instance identically, and the certificate replays keep each engine's claims honest regardless of the algorithm that produced them.
+// CEP:STATUS: complete
+// CEP:FAILURE: fails on any verdict disagreement, replay rejection, or expansion mismatch.
+// CEP:ASSUMES: the generated systems stay inside the engines' named bounds (they do: degree <= 6, a handful of basis elements).
+// CEP:COST: linear in the seeds.
+// CEP:EVIDENCE: cold/math/f4.rs (CEP:EVIDENCE f4_verdicts_agree_with_buchberger_engine).
+// CEP:SECURITY: the generated instances are bounded by construction.
+fn f4_verdicts_agree_with_buchberger_engine() {
+    for seed in 0..kSeeds {
+        let mut rng = Lcg(seed.wrapping_mul(0x2C1B3F6D9A7E45B3) | 1);
+        for _ in 0..4 {
+            let vars = 2u32;
+            let f1 = random_groebner_poly(&mut rng, vars);
+            let f2 = random_groebner_poly(&mut rng, vars);
+            // CEP:NOTE: arm A - a target CONSTRUCTED in the ideal: both engines must
+            // decide Member, and the F4 cofactors must expand (naively, test-side) to
+            // exactly the target.
+            let c1 = random_groebner_poly(&mut rng, vars);
+            let c2 = random_groebner_poly(&mut rng, vars);
+            let target = c1
+                .mul(&f1)
+                .expect("mul")
+                .add(&c2.mul(&f2).expect("mul"))
+                .expect("add");
+            let generators = [f1.clone(), f2.clone()];
+            let buchberger = groebner::solve(vars, &generators, &target).expect("solve");
+            let batch = f4::f4_solve(vars, &generators, &target).expect("solve");
+            match (&buchberger, &batch) {
+                (
+                    GroebnerOutcome::Member { cofactors, .. },
+                    F4Outcome::Member {
+                        cofactors: batch_cofactors,
+                        basis,
+                        stats,
+                    },
+                ) => {
+                    let mut expanded =
+                        naive_mul(&poly_map(vars, &batch_cofactors[0]), &poly_map(vars, &f1));
+                    expanded = naive_add(
+                        &expanded,
+                        &naive_mul(&poly_map(vars, &batch_cofactors[1]), &poly_map(vars, &f2)),
+                    );
+                    assert_eq!(
+                        expanded,
+                        poly_map(vars, &target),
+                        "seed {}: the F4 cofactor expansion disagrees with the target map",
+                        seed
+                    );
+                    assert!(
+                        groebner::verify_membership(vars, &generators, &target, batch_cofactors)
+                            .expect("verify"),
+                        "seed {}: the F4 membership certificate did not replay",
+                        seed
+                    );
+                    for cof in &basis.generator_cofactors {
+                        assert_eq!(cof.len(), 2, "seed {}: a cofactor vector's length", seed);
+                    }
+                    if basis.elements.len() >= 2 {
+                        assert!(
+                            stats.matrices >= 1,
+                            "seed {}: a pair-bearing basis recorded no matrix",
+                            seed
+                        );
+                    }
+                    let _ = cofactors;
+                }
+                _ => panic!(
+                    "seed {}: the engines' constructed-member verdicts disagree: {:?} vs {:?}",
+                    seed, buchberger, batch
+                ),
+            }
+            // CEP:NOTE: arm B - a random target: both engines must agree, and every
+            // certificate must replay through the shared checkers.
+            let random_target = random_groebner_poly(&mut rng, vars);
+            let buchberger_b = groebner::solve(vars, &generators, &random_target).expect("solve");
+            let batch_b = f4::f4_solve(vars, &generators, &random_target).expect("solve");
+            match (&buchberger_b, &batch_b) {
+                (
+                    GroebnerOutcome::Member { .. },
+                    F4Outcome::Member {
+                        cofactors, basis, ..
+                    },
+                ) => {
+                    let mut expanded =
+                        naive_mul(&poly_map(vars, &cofactors[0]), &poly_map(vars, &f1));
+                    expanded = naive_add(
+                        &expanded,
+                        &naive_mul(&poly_map(vars, &cofactors[1]), &poly_map(vars, &f2)),
+                    );
+                    assert_eq!(
+                        expanded,
+                        poly_map(vars, &random_target),
+                        "seed {}: the member arm's expansion disagrees",
+                        seed
+                    );
+                    assert!(
+                        groebner::verify_membership(vars, &generators, &random_target, cofactors)
+                            .expect("verify"),
+                        "seed {}: the membership certificate did not replay",
+                        seed
+                    );
+                    let _ = basis;
+                }
+                (
+                    GroebnerOutcome::NotMember { .. },
+                    F4Outcome::NotMember {
+                        normal_form, basis, ..
+                    },
+                ) => {
+                    assert!(
+                        !normal_form.is_zero(),
+                        "seed {}: a zero normal form claim",
+                        seed
+                    );
+                    assert!(
+                        groebner::verify_nonmembership(
+                            vars,
+                            &generators,
+                            &random_target,
+                            normal_form,
+                            basis
+                        )
+                        .expect("verify"),
+                        "seed {}: the non-membership certificate did not replay",
+                        seed
+                    );
+                }
+                _ => panic!(
+                    "seed {}: the engines' random-target verdicts disagree: {:?} vs {:?}",
+                    seed, buchberger_b, batch_b
+                ),
             }
         }
     }

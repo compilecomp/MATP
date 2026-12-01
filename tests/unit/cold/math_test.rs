@@ -1,5 +1,5 @@
 // CEP:FILE: tests/unit/cold/math_test.rs
-// CEP:WHAT: Unit tests for the cold/math engines (design 28.6, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), the simplex decision core with witness models and strict-phase refutations, the branch-and-bound integer engine with tightening and budget stops, the Groebner-basis engine's membership decisions with cofactor certificates (both arms, the replay paths, the zero-ideal edge), and the checker's accept and reject paths - every MathError variant is exercised.
+// CEP:WHAT: Unit tests for the cold/math engines (design 28.6, Spec 22): rational canonicalization and failure paths, the ring/abelian normalizers and their certificate replay, Fourier-Motzkin decisions with Farkas certificates (feasible, refuted, strict, pruned), the simplex decision core with witness models and strict-phase refutations, the branch-and-bound integer engine with tightening and budget stops, the Groebner-basis engine's membership decisions with cofactor certificates (both arms, the replay paths, the zero-ideal edge), the F4 reduction-matrix engine's decisions with exact model-verified values, stats, and the cross-engine basis containment, and the checker's accept and reject paths - every MathError variant is exercised.
 // CEP:WHY: Design 28.6 requires the engines' conclusions to be certificate-backed; the unit pins cover the exact failure vocabulary (Law 6) and the fixed-point identities the property families then generalize over random instances.
 // CEP:CLASS: CEP-2
 // CEP:STATUS: complete
@@ -12,6 +12,7 @@
 #![allow(non_upper_case_globals)]
 
 use mapt::cold::math::bnb::{self, BnbOutcome};
+use mapt::cold::math::f4::{self, F4Outcome};
 use mapt::cold::math::farkas::{self, FarkasCertificate};
 use mapt::cold::math::fourier_motzkin::{FmOutcome, LinearAtom, LinearSystem};
 use mapt::cold::math::groebner::{self, GroebnerOutcome};
@@ -1236,4 +1237,251 @@ fn groebner_solve_is_deterministic() {
     )
     .expect("solve");
     assert_eq!(first, injected);
+}
+
+#[test]
+// CEP:WHAT: The F4 engine decides an ideal-membership case exactly: over x - y and y - 1 the target 5x - 3y - 2xy comes out Member with exactly the cofactors (5 - 2y, -2y) against the two-element phase-A basis, the block matrix measured at 4x4 with 6 post-reduction nonzeros and 6 row operations, and the shared checker replays the expansion.
+// CEP:WHY: The F4 Member arm of design 28.6's certificate discipline (Spec 22 section 8, Theorem 8.4): the exact values are cross-verified against an independent Python model of the same algorithm (exact rationals, the same monomial order, the same block and echelon rules), so the pin pins the matrix machinery end to end.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, cofactor values, basis size, stats, or checker verdict.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/f4.rs (CEP:EVIDENCE f4_decides_membership_exactly).
+// CEP:SECURITY: none.
+fn f4_decides_membership_exactly() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])]); // x - y
+    let f2 = poly_terms(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])]); // y - 1
+    let target = poly_terms(vars, &[(5, vec![1, 0]), (-3, vec![0, 1]), (-2, vec![1, 1])]); // 5x - 3y - 2xy
+    match f4::f4_solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve") {
+        F4Outcome::Member {
+            cofactors,
+            basis,
+            stats,
+        } => {
+            assert_eq!(cofactors.len(), 2);
+            assert_eq!(
+                cofactors[0],
+                poly_terms(vars, &[(5, vec![0, 0]), (-2, vec![0, 1])])
+            );
+            assert_eq!(cofactors[1], poly_terms(vars, &[(-2, vec![0, 1])]));
+            assert_eq!(basis.elements.len(), 2);
+            assert_eq!(
+                stats,
+                f4::F4Stats {
+                    matrices: 1,
+                    max_rows: 4,
+                    max_columns: 4,
+                    total_nonzeros: 6,
+                    total_row_ops: 6,
+                }
+            );
+            assert!(
+                groebner::verify_membership(vars, &[f1, f2], &target, &cofactors).expect("verify")
+            );
+        }
+        other => panic!("expected a membership decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The F4 engine refutes a non-membership case exactly: over xy - 1 and x^2 - 1 the target x^3 - y^2 comes out NotMember with exactly the normal form y - 1 against the four-element basis the block loop completed (xy - 1, x^2 - 1, x - y, y^2 - 1 in delivery order), the five matrices measured at a 6x4 peak with 18 post-reduction nonzeros and 18 row operations, and the shared four-part checker accepts the certificate.
+// CEP:WHY: The F4 NotMember arm of design 28.6's certificate discipline (Spec 22 section 8, Theorem 8.4): the F4 basis differs from the Buchberger driver's (associates in a different order), so the engine's own exact outputs are pinned per engine - all cross-verified against the independent Python model.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, normal form, basis elements, stats, or checker verdict.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/f4.rs (CEP:EVIDENCE f4_refutes_nonmembership_exactly).
+// CEP:SECURITY: none.
+fn f4_refutes_nonmembership_exactly() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 1]), (-1, vec![0, 0])]); // xy - 1
+    let f2 = poly_terms(vars, &[(1, vec![2, 0]), (-1, vec![0, 0])]); // x^2 - 1
+    let target = poly_terms(vars, &[(1, vec![3, 0]), (-1, vec![0, 2])]); // x^3 - y^2
+    match f4::f4_solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve") {
+        F4Outcome::NotMember {
+            normal_form,
+            basis,
+            stats,
+        } => {
+            assert_eq!(
+                normal_form,
+                poly_terms(vars, &[(1, vec![0, 1]), (-1, vec![0, 0])])
+            );
+            assert_eq!(basis.elements.len(), 4);
+            assert_eq!(basis.elements[0], f1);
+            assert_eq!(basis.elements[1], f2);
+            assert_eq!(
+                basis.elements[2],
+                poly_terms(vars, &[(1, vec![1, 0]), (-1, vec![0, 1])])
+            ); // x - y
+            assert_eq!(
+                basis.elements[3],
+                poly_terms(vars, &[(1, vec![0, 2]), (-1, vec![0, 0])])
+            ); // y^2 - 1
+            assert_eq!(
+                stats,
+                f4::F4Stats {
+                    matrices: 5,
+                    max_rows: 6,
+                    max_columns: 4,
+                    total_nonzeros: 18,
+                    total_row_ops: 18,
+                }
+            );
+            assert!(
+                groebner::verify_nonmembership(vars, &[f1, f2], &target, &normal_form, &basis)
+                    .expect("verify")
+            );
+        }
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    }
+}
+
+#[test]
+// CEP:WHAT: The two engines' bases of the same ideal contain one another: every F4 basis element reduces to zero modulo the Buchberger basis and every Buchberger element reduces to zero modulo the F4 basis (the public reduction replay over the delivered bases).
+// CEP:WHY: F4 and Buchberger run different addition orders and deliver associate-in-different-order elements; mutual reduction-to-zero between two Groebner bases is exactly the same-ideal statement (Theorem 8.2), so the pin proves the batch engine computes the same ideal - the strongest structural cross-check short of the verdict agreement the property family generalizes.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on any non-zero cross-reduction.
+// CEP:ASSUMES: none.
+// CEP:COST: linear in the elements.
+// CEP:EVIDENCE: backs cold/math/f4.rs (CEP:EVIDENCE f4_basis_matches_buchberger_ideal) and cold/math/groebner.rs (reduce_against).
+// CEP:SECURITY: none.
+fn f4_basis_matches_buchberger_ideal() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 1]), (-1, vec![0, 0])]); // xy - 1
+    let f2 = poly_terms(vars, &[(1, vec![2, 0]), (-1, vec![0, 0])]); // x^2 - 1
+    let probe = poly_terms(vars, &[(1, vec![3, 0]), (-1, vec![0, 2])]); // x^3 - y^2
+    let buchberger = match groebner::solve(vars, &[f1.clone(), f2.clone()], &probe).expect("solve")
+    {
+        GroebnerOutcome::NotMember { basis, .. } => basis,
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    };
+    let batch = match f4::f4_solve(vars, &[f1.clone(), f2.clone()], &probe).expect("solve") {
+        F4Outcome::NotMember { basis, .. } => basis,
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    };
+    for element in &batch.elements {
+        let nf = groebner::reduce_against(element, &buchberger).expect("reduce");
+        assert!(nf.is_zero(), "an F4 element survived the Buchberger basis");
+    }
+    for element in &buchberger.elements {
+        let nf = groebner::reduce_against(element, &batch).expect("reduce");
+        assert!(nf.is_zero(), "a Buchberger element survived the F4 basis");
+    }
+}
+
+#[test]
+// CEP:WHAT: The F4 run's measurement stats are recorded and deterministic: two solves over the same generators and target return structurally identical outcomes (the stats included, all five counters equal), and the injectable entry at production budgets returns the same outcome.
+// CEP:WHY: The ticket's reduction-matrix measurement discipline makes the stats part of the evidence, so they must be deterministic like every other engine output (CEP&CC 38.10) - a counter that drifts between runs is a defect the pin catches.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on any structural deviation between the runs.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/f4.rs (CEP:EVIDENCE f4_stats_are_recorded_and_deterministic) and its CEP:HPC-DETERMINISM note.
+// CEP:SECURITY: none.
+fn f4_stats_are_recorded_and_deterministic() {
+    let vars = 2u32;
+    let f1 = poly_terms(vars, &[(1, vec![1, 1]), (-1, vec![0, 0])]); // xy - 1
+    let f2 = poly_terms(vars, &[(1, vec![2, 0]), (-1, vec![0, 0])]); // x^2 - 1
+    let target = poly_terms(vars, &[(1, vec![3, 0]), (-1, vec![0, 2])]); // x^3 - y^2
+    let first = f4::f4_solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve");
+    let second = f4::f4_solve(vars, &[f1.clone(), f2.clone()], &target).expect("solve");
+    assert_eq!(first, second);
+    match &first {
+        F4Outcome::NotMember { stats, .. } => {
+            assert!(stats.matrices >= 1);
+            assert!(stats.max_rows >= 1);
+            assert!(stats.max_columns >= 1);
+            assert!(stats.total_nonzeros > 0);
+            assert!(stats.total_row_ops > 0);
+        }
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    }
+    let injected = f4::f4_solve_with_budgets(
+        vars,
+        &[f1.clone(), f2.clone()],
+        &target,
+        mapt_config::limits::kMaxGroebnerPairs,
+        mapt_config::limits::kMaxGroebnerBasisSize,
+        mapt_config::limits::kMaxGroebnerReductionSteps,
+        mapt_config::limits::kMaxF4MatrixRows,
+        mapt_config::limits::kMaxF4MatrixColumns,
+    )
+    .expect("solve");
+    assert_eq!(first, injected);
+}
+
+#[test]
+// CEP:WHAT: The F4 engine's zero-ideal edge: all-zero generators leave the basis empty with zero matrices recorded - the zero target is a Member with all-zero cofactors, a nonzero target is a NotMember whose normal form is the target itself - and both certificates replay through the shared checkers.
+// CEP:WHY: The empty-basis paths of both arms, the verifiers, and the stats counters must stay sound at the degenerate end of the fragment (Spec 22 section 8); the zero-matrix stats are the honest measurement of a run with no batch work.
+// CEP:STATUS: complete
+// CEP:FAILURE: panics on a wrong verdict, cofactor values, basis size, stats, or checker verdict.
+// CEP:ASSUMES: none.
+// CEP:COST: constant.
+// CEP:EVIDENCE: backs cold/math/f4.rs (CEP:EVIDENCE f4_zero_generators_edge).
+// CEP:SECURITY: none.
+fn f4_zero_generators_edge() {
+    let vars = 2u32;
+    let zero = Polynomial::zero(vars).expect("zero");
+    let zero_target = Polynomial::zero(vars).expect("zero");
+    match f4::f4_solve(vars, &[zero.clone(), zero.clone()], &zero_target).expect("solve") {
+        F4Outcome::Member {
+            cofactors,
+            basis,
+            stats,
+        } => {
+            assert_eq!(basis.elements.len(), 0);
+            assert_eq!(cofactors.len(), 2);
+            assert!(cofactors.iter().all(|c| c.is_zero()));
+            assert_eq!(
+                stats,
+                f4::F4Stats {
+                    matrices: 0,
+                    max_rows: 0,
+                    max_columns: 0,
+                    total_nonzeros: 0,
+                    total_row_ops: 0,
+                }
+            );
+            assert!(groebner::verify_membership(
+                vars,
+                &[zero.clone(), zero.clone()],
+                &zero_target,
+                &cofactors
+            )
+            .expect("verify"));
+        }
+        other => panic!("expected a membership decision, got {:?}", other),
+    }
+    let x = poly_terms(vars, &[(1, vec![1, 0])]);
+    match f4::f4_solve(vars, &[zero.clone(), zero.clone()], &x.clone()).expect("solve") {
+        F4Outcome::NotMember {
+            normal_form,
+            basis,
+            stats,
+        } => {
+            assert_eq!(normal_form, x);
+            assert_eq!(basis.elements.len(), 0);
+            assert_eq!(
+                stats,
+                f4::F4Stats {
+                    matrices: 0,
+                    max_rows: 0,
+                    max_columns: 0,
+                    total_nonzeros: 0,
+                    total_row_ops: 0,
+                }
+            );
+            assert!(groebner::verify_nonmembership(
+                vars,
+                &[zero.clone(), zero.clone()],
+                &x,
+                &normal_form,
+                &basis
+            )
+            .expect("verify"));
+        }
+        other => panic!("expected a non-membership decision, got {:?}", other),
+    }
 }
